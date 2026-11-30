@@ -29,6 +29,9 @@
 #   GET  /admin/ai-usage/projects/{id}?since=&until=  that project's cost per hour / day: {bucket, points}
 #                                     (usage.get_project_cost_series). Both 400 INVALID_RANGE for a backwards
 #                                     range or one longer than a year
+#   GET  /admin/support-requests?answered=      what people sent through Contact us, newest first
+#   POST /admin/support-requests/{id}/answered  tick one off once it's been replied to. 409 SUPPORT_REQUEST_NOT_OPEN
+#                                     when it's gone or another admin got there first
 # The same sections scripts/manage.py's `status` prints.
 
 import asyncio
@@ -38,16 +41,19 @@ import pydash
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
 from src.config import settings
+from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT
 from src.dto.projects import Project, ProjectPlanRequest, SetDomainsRequest
 from src.dto.users import SetSandboxModeRequest, User
 from src.modules import deployments, payments
 from src.repositories import projects as projects_repo
+from src.repositories import support_requests as support_requests_repo
 from src.repositories import users as users_repo
 from src.services import agent as agent_service
 from src.services import platform_status
 from src.services import projects as projects_service
 from src.services.launch import fulfilment
 from src.utils.auth import require_admin
+from src.utils.common import utc_now
 from src.utils.logging import log_http_error
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -275,3 +281,26 @@ async def get_project_ai_usage(
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.get("/admin/support-requests")
+async def list_support_requests(request: Request, answered: bool = Query(False)) -> list[dict]:
+    try:
+        return await support_requests_repo.find(answered, ADMIN_SUPPORT_REQUESTS_LIST_LIMIT)
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/support-requests/{request_id}/answered")
+async def mark_support_request_answered(
+    request_id: int, request: Request, admin: User = Depends(require_admin)
+) -> dict:
+    try:
+        answered = await support_requests_repo.mark_answered(request_id, admin["id"], utc_now())
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+    if answered is None:
+        raise HTTPException(status_code=409, detail="SUPPORT_REQUEST_NOT_OPEN")
+    return answered

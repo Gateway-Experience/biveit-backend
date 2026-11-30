@@ -95,6 +95,15 @@ USER_NAME_MAX_LENGTH = 100
 RESEND_API_URL = "https://api.resend.com"
 # Where a reply to our email goes: it's sent from a noreply address, so without this a reply goes nowhere.
 EMAIL_REPLY_TO = "support@biveit.com"
+# An email address, loosely: something@something.tld. The same check as the FE's (biveit-frontend authForm.ts).
+EMAIL_PATTERN = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
+
+# Contact us (services/support_requests): who gets the "someone wrote in" email, and how much the open form takes in.
+SUPPORT_INBOX_EMAILS = ["nguyenbaohung1991@gmail.com", "anhlq2110@gmail.com", "admin@biveit.com"]
+SUPPORT_MESSAGE_MAX_LENGTH = 2000  # the form's own limit: biveit-frontend ContactUs.tsx
+MAX_SUPPORT_REQUESTS_PER_HOUR_PER_IP = 5
+MAX_SUPPORT_REQUESTS_PER_HOUR = 100
+ADMIN_SUPPORT_REQUESTS_LIST_LIMIT = 200
 
 # Password rules + reset. The FE mirrors MIN_PASSWORD_LENGTH (biveit-frontend authForm.ts).
 MIN_PASSWORD_LENGTH = 8

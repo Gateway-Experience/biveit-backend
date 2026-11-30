@@ -51,6 +51,15 @@ async def test_a_text_only_email_sends_no_html(configured, monkeypatch):
     assert "html" not in calls[0]["json"]
 
 
+async def test_several_recipients_and_a_reply_to_of_our_choosing(configured, monkeypatch):
+    calls = _fake_resend(monkeypatch, 200, {"id": "email-3"})
+
+    await email.send_email(["a@example.com", "b@example.com"], "Hi", "the text", reply_to="visitor@example.com")
+
+    assert calls[0]["json"]["to"] == ["a@example.com", "b@example.com"]
+    assert calls[0]["json"]["reply_to"] == "visitor@example.com"
+
+
 async def test_a_refusal_raises(configured, monkeypatch):
     _fake_resend(monkeypatch, 403, {"message": "The mail.biveit.com domain is not verified."})
 
