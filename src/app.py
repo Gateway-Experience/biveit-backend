@@ -35,6 +35,7 @@ from src.controllers.launch import router as launch_router
 from src.controllers.payments import router as payments_router
 from src.controllers.project_folders import router as project_folders_router
 from src.controllers.projects import router as projects_router
+from src.controllers.support_requests import router as support_requests_router
 from src.controllers.system import router as system_router
 from src.controllers.system_configurations import router as system_configurations_router
 from src.controllers.users import router as users_router
@@ -213,6 +214,7 @@ def create_app() -> FastAPI:
     app.include_router(payments_router, prefix=_API_PREFIX)
     app.include_router(domains_admin_router, prefix=_API_PREFIX)
     app.include_router(system_configurations_router, prefix=_API_PREFIX)
+    app.include_router(support_requests_router, prefix=_API_PREFIX)
     app.include_router(system_router, prefix=_API_PREFIX)
     app.include_router(admin_router, prefix=_API_PREFIX)
     return app
