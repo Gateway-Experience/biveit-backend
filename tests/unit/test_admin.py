@@ -49,6 +49,9 @@ def services(monkeypatch):
     async def get_devenv_status(project, conversation_id):
         return _DEVENV
 
+    async def get_conversation_context(conversation_id):
+        return {"context_pct": 42.0, "compactions": conversation_id}
+
     async def restore_devenv(project, conversation_id):
         calls["restored"] = [*calls["restored"], (project["id"], conversation_id)]
 
@@ -72,6 +75,7 @@ def services(monkeypatch):
     monkeypatch.setattr(admin.agent_service, "restore_devenv", restore_devenv)
     monkeypatch.setattr(admin.activity, "mark_active", mark_active)
     monkeypatch.setattr(admin.devenv, "get_devenv_status", get_devenv_status)
+    monkeypatch.setattr(admin.agent_service, "get_conversation_context", get_conversation_context)
     monkeypatch.setattr(admin.devenv, "has_app", lambda project, conversation_id: True)
     monkeypatch.setattr(admin.platform_status, "get_platform_sections", get_platform_sections)
     monkeypatch.setattr(admin.platform_status, "list_projects", list_projects)
@@ -119,6 +123,7 @@ def test_the_dashboard_reads(services):
         detail["is_running"] is True
         and detail["devenv"] == _DEVENV
         and detail["sections"][0]["rows"][0]["value"] == "13"
+        and detail["conversation_context"] == {"context_pct": 42.0, "compactions": 13}
     )
 
 

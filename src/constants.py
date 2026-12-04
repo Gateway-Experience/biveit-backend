@@ -247,6 +247,17 @@ AGENT_ENDPOINT_ENV = {
     "CLAUDE_CODE_EFFORT_LEVEL": "high",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "950000",
 }
+# The agent's context window, in tokens: the [1m] models above. The admin's project page shows how full a conversation's
+# context is as a share of it, and counts compactions off it (services/agent/usage, to_context_stats). On Anthropic's
+# own API, without the [1m] models, it's 200k -- update this if we ever switch back.
+AGENT_CONTEXT_WINDOW_TOKENS = 1_000_000
+# A call at least this full (a share of AGENT_CONTEXT_WINDOW_TOKENS) is close enough to the auto-compact window
+# (CLAUDE_CODE_AUTO_COMPACT_WINDOW above) that a compaction can follow it. Only the main thread gets this big: side
+# calls (titles, subagents) stay well under it, which is what lets us tell compactions apart from them.
+AGENT_NEAR_COMPACTION_SHARE = 0.85
+# Within one stretch between compactions the main thread's context only grows; a fall bigger than this share of the
+# window, from one near-compaction call to the next, means a compaction happened between them.
+AGENT_COMPACTION_DROP_SHARE = 0.05
 # The model key sets scripts/manage.py switches between: one .env-format file per set in this folder (at the
 # repo root, gitignored), each holding only these variables. Applying a set rewrites all of them in
 # .env.<env>, so nothing of the previous provider lingers.

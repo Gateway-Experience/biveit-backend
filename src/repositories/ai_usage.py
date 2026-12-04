@@ -44,6 +44,18 @@ async def insert(data: dict[str, Any]) -> None:
     )
 
 
+async def find(conversation_id: int) -> list[dict]:
+    """One conversation's calls, oldest first: [{id, model, input_tokens, output_tokens, cache_read_tokens,
+    cache_write_tokens, created_at}]."""
+    sql = """
+        SELECT id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at
+        FROM ai_usage
+        WHERE conversation_id = $conversation_id
+        ORDER BY id
+    """
+    return await postgres.fetch(sql, {"conversation_id": conversation_id})
+
+
 async def find_totals(since: datetime, user_id: int | None = None, ip_group: str | None = None) -> list[dict]:
     """Tokens used since `since` by a user or by an IP group (exactly one of them), summed per model:
     [{model, utc_weekday, utc_hour, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens}]. Per model

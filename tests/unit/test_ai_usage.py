@@ -370,3 +370,33 @@ def test_a_long_range_goes_by_day():
     starts = usage.to_bucket_starts(datetime(2026, 10, 1, 15, tzinfo=UTC), datetime(2026, 10, 4, 1, tzinfo=UTC), "day")
     assert [start.day for start in starts] == [1, 2, 3, 4]
     assert all(start.hour == 0 for start in starts)
+
+
+# --- A conversation's context (to_context_stats): how full, how many compactions -------------------------------------
+# Sizes in thousands of tokens, against the 1M window: main-thread calls grow, side calls (titles, subagents) are small.
+_K = 1000
+
+
+@pytest.mark.parametrize(
+    ("sizes", "context_tokens", "compactions"),
+    [
+        ([], 0, 0),
+        ([20, 3, 150, 5, 400], 400, 0),  # the side calls don't drag the size down
+        ([700, 860, 900], 900, 0),  # near the window, nothing after: not compacted (yet)
+        ([860, 940, 4, 40, 60], 60, 1),  # compacted at 940k; carried on from 40k
+        ([860, 940, 4, 40, 300, 870, 935, 50], 50, 2),  # two stretches, both compacted
+        ([860, 940, 4, 40, 300, 870, 920], 920, 1),  # back up near the window, not compacted again yet
+    ],
+)
+def test_context_stats_follow_the_main_thread(sizes, context_tokens, compactions):
+    stats = usage.to_context_stats([size * _K for size in sizes])
+    assert stats == {"context_tokens": context_tokens * _K, "compactions": compactions}
+
+
+async def test_a_conversations_context_is_a_share_of_the_window(monkeypatch):
+    async def fake_find(conversation_id):
+        call = {"input_tokens": 1_000, "output_tokens": 500, "cache_read_tokens": 240_000, "cache_write_tokens": 9_000}
+        return [call]
+
+    monkeypatch.setattr(ai_usage_repo, "find", fake_find)
+    assert await agent_service.get_conversation_context(5) == {"context_pct": 25.0, "compactions": 0}
