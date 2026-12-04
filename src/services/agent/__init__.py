@@ -57,7 +57,6 @@ from src.services.agent.tokens import get_token_conversation_id
 from src.services.agent.usage import (
     AiLimitReached,
     check_hard_limits,
-    get_conversation_context,
     get_cost_report,
     get_project_cost_series,
     get_user_costs,
@@ -84,7 +83,6 @@ __all__ = [
     "control_dev_servers",
     "ensure_introduced",
     "ensure_session",
-    "get_conversation_context",
     "get_conversation_file",
     "get_cost_report",
     "get_current_conversation",

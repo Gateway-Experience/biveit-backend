@@ -114,11 +114,10 @@ async def get_project(project_id: int, request: Request, conversation: int | Non
     project = await _get_project(project_id)
     try:
         current_conversation = await agent_service.get_current_conversation(project_id, project["user_id"])
-        is_running, devenv_status, sections, context = await asyncio.gather(
+        is_running, devenv_status, sections = await asyncio.gather(
             devenv.is_container_running(project_id),
             devenv.get_devenv_status(project, current_conversation["id"]),
             platform_status.get_project_sections(project, conversation),
-            agent_service.get_conversation_context(current_conversation["id"]),
         )
         return {
             "project": {
@@ -127,8 +126,6 @@ async def get_project(project_id: int, request: Request, conversation: int | Non
                 "description": project["description"] or pydash.get(project, "bootstrap_data.description"),
             },
             "conversation_id": current_conversation["id"],
-            # The current conversation's context: how full (a % of the window) and how many times compacted.
-            "conversation_context": context,
             "is_running": is_running,
             "devenv": devenv_status,
             "sections": sections,

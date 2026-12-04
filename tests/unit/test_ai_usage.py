@@ -399,4 +399,4 @@ async def test_a_conversations_context_is_a_share_of_the_window(monkeypatch):
         return [call]
 
     monkeypatch.setattr(ai_usage_repo, "find", fake_find)
-    assert await agent_service.get_conversation_context(5) == {"context_pct": 25.0, "compactions": 0}
+    assert await usage.get_conversation_context(5) == {"context_pct": 25.0, "compactions": 0}

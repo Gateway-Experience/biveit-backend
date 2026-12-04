@@ -41,7 +41,7 @@ from src.repositories import ai_messages as ai_messages_repo
 from src.repositories import projects as projects_repo
 from src.repositories import users as users_repo
 from src.services import agent_api_keys, devenv
-from src.services.agent import runners, storage
+from src.services.agent import runners, storage, usage
 from src.services.devenv import addresses, servers
 from src.utils import http, paths, postgres, redis
 from src.utils.processes import CommandFailed, run_command
@@ -229,6 +229,7 @@ async def _get_runner_section(project: Project, conversation_id: int) -> dict:
     except CommandFailed as error:
         process, pm2_line = None, f"{name} (pm2 unreadable: {error})"
     health = await runners.get_health(project, conversation_id)
+    context = await usage.get_conversation_context(conversation_id)
     log_path = runners.get_log_path(project, conversation_id)
     log_entry = _describe_entry(
         devenv.get_project_dir(project), os.path.relpath(log_path, devenv.get_project_dir(project)), "file"
@@ -240,6 +241,9 @@ async def _get_runner_section(project: Project, conversation_id: int) -> dict:
             ("socket", f"{socket_path} ({'present' if socket_path.is_socket() else '-'})"),
             ("pm2 process (in the container)", pm2_line),
             ("log", f"{log_path} ({log_entry})"),
+            # Both estimated from the conversation's model calls (usage.to_context_stats).
+            ("context", f"{context['context_pct']}% of the window used"),
+            ("compactions", context["compactions"]),
         ],
     )
 
