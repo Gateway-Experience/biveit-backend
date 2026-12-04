@@ -25,6 +25,9 @@ from datetime import UTC, datetime, timedelta
 import pydash
 
 from src.constants import (
+    AGENT_COMPACTION_DROP_SHARE,
+    AGENT_CONTEXT_WINDOW_TOKENS,
+    AGENT_NEAR_COMPACTION_SHARE,
     AI_DAILY_LIMIT_USD_PER_IP,
     AI_DAILY_LIMIT_USD_PER_USER,
     AI_HARD_LIMIT_FACTOR,
@@ -251,6 +254,51 @@ async def get_project_cost_series(project_id: int, since: datetime, until: datet
         "bucket": bucket,
         "points": [{"at": at, "cost_usd": costs.get(at, 0.0)} for at in to_bucket_starts(since, until, bucket)],
     }
+
+
+async def get_conversation_context(conversation_id: int) -> dict:
+    """How full a conversation's context is right now and how many times it's been compacted, worked out from its
+    calls (to_context_stats): {context_pct (0-100), compactions}.
+    Original purpose: the admin's project page. [I/O: reads]"""
+    calls = await ai_usage_repo.find(conversation_id)
+    stats = to_context_stats(
+        [call["input_tokens"] + call["cache_read_tokens"] + call["cache_write_tokens"] for call in calls]
+    )
+    return {
+        "context_pct": round(stats["context_tokens"] / AGENT_CONTEXT_WINDOW_TOKENS * 100, 1),
+        "compactions": stats["compactions"],
+    }
+
+
+def to_context_stats(context_sizes: list[int]) -> dict:
+    """[Pure] A conversation's current context size and its number of compactions, from the context size of each of
+    its calls, oldest first (every call sends the whole context, so that's its input: fresh + cache read + cache
+    write): {context_tokens, compactions}.
+
+    It's a guess, as the calls don't say which ones are the main thread's: Claude Code makes side calls (titles,
+    subagents) in between, much smaller ones. But only the main thread gets near the window
+    (AGENT_NEAR_COMPACTION_SHARE), and between compactions it only grows. So a near-compaction call was followed by
+    a compaction when the next near-compaction call is clearly smaller (AGENT_COMPACTION_DROP_SHARE), or, for the
+    last one, when any call came after it at all -- had the main thread carried on uncompacted, it'd still be up there.
+    Gotcha: a subagent started while the main thread is that full counts as a compaction until the main thread's next
+    call. The current size is the biggest call since the last compaction: that's the main thread, the side calls
+    being smaller."""
+    near_threshold = AGENT_CONTEXT_WINDOW_TOKENS * AGENT_NEAR_COMPACTION_SHARE
+    drop_threshold = AGENT_CONTEXT_WINDOW_TOKENS * AGENT_COMPACTION_DROP_SHARE
+    near_indexes = [index for index, size in enumerate(context_sizes) if size >= near_threshold]
+    # The last call before each compaction.
+    compacted_indexes = [
+        index
+        for position, index in enumerate(near_indexes)
+        for next_index in [pydash.get(near_indexes, position + 1)]
+        if (
+            index < len(context_sizes) - 1
+            if next_index is None
+            else context_sizes[next_index] < context_sizes[index] - drop_threshold
+        )
+    ]
+    since_last_compaction = context_sizes[compacted_indexes[-1] + 1 :] if compacted_indexes else context_sizes
+    return {"context_tokens": max(since_last_compaction, default=0), "compactions": len(compacted_indexes)}
 
 
 def to_bucket_starts(since: datetime, until: datetime, bucket: str) -> list[datetime]:
