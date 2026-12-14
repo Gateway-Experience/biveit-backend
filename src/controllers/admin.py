@@ -39,6 +39,10 @@
 #   GET  /admin/users                 every live user (guests too), newest first: [{id, email, name, user_type,
 #                                     is_admin, created_at, last_active_at, project_count, cost_usd}]
 #                                     (services/users.get_user_overviews). The FE sorts and filters.
+#   POST /admin/users/{id}/impersonate  "view as" the user: swaps the caller's session cookie for one as them (1h,
+#                                     its token naming the admin -- services/users/impersonation), returns the user
+#                                     (with impersonated_by). POST /auth/impersonation/stop gets the admin back.
+#                                     404 USER_NOT_FOUND, 409 CANNOT_IMPERSONATE (an admin, or already viewing as someone)
 #   GET  /admin/sandbox-mode          the calling admin's own sandbox mode {sandbox, effective, server_sandbox}
 #   PUT  /admin/sandbox-mode          {sandbox}: switch their own purchases (payments + domains) to sandbox or back
 #   GET  /admin/ai-usage?since=&until=   what the agents cost in [since, until) (ISO datetimes): {total_usd, users,
@@ -58,7 +62,7 @@ import pydash
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 
 from src.config import settings
-from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT
+from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT, UserType
 from src.controllers.conversations import to_file_response
 from src.dto.ai_conversations import AiMessage
 from src.dto.projects import Project, ProjectPlanRequest, SetDomainsRequest
@@ -74,7 +78,7 @@ from src.services import agent as agent_service
 from src.services import projects as projects_service
 from src.services import users as user_service
 from src.services.launch import fulfilment
-from src.utils.auth import require_admin
+from src.utils.auth import require_admin, set_access_cookie
 from src.utils.common import spawn, utc_now
 from src.utils.logging import log_http_error
 
@@ -325,6 +329,23 @@ async def list_users(request: Request) -> list[dict]:
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/users/{user_id}/impersonate")
+async def impersonate_user(
+    user_id: int, request: Request, response: Response, admin: User = Depends(require_admin)
+) -> User:
+    try:
+        session = await user_service.start_impersonation(admin, user_id)
+    except user_service.UserNotFound as error:
+        raise HTTPException(status_code=404, detail="USER_NOT_FOUND") from error
+    except user_service.CannotImpersonate as error:
+        raise HTTPException(status_code=409, detail="CANNOT_IMPERSONATE") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+    set_access_cookie(response, session["token"], is_guest=session["user"]["user_type"] == UserType.GUEST)
+    return session["user"]
 
 
 @router.get("/admin/sandbox-mode")

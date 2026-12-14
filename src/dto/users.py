@@ -4,7 +4,7 @@
 #    returns it except through the one deliberate auth lookup (users.get_auth_by_username).
 #  - The request CONTRACTS (Pydantic) validating untrusted HTTP bodies.
 
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -38,6 +38,9 @@ class User(TypedDict):
     updated_at: Any  # datetime
     deleted_at: Any  # datetime | None -- always None on anything a read returns (reads skip deleted rows)
     has_password: bool  # derived from password_hash (which itself never leaves the repo); False for Google-only
+    # Not a column: the admin's id when this is an admin viewing the app as the user (utils/auth puts it on from
+    # the session's token). Absent on a normal session. The FE shows its "viewing as" banner off it.
+    impersonated_by: NotRequired[int]
 
 
 class UserJourneyStep(TypedDict):

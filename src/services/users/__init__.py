@@ -15,12 +15,19 @@
 #   google.py  signin_google (from Authlib-verified OIDC claims)
 #   password_reset.py  forgot password: the emailed link, and setting a new password from it
 #   avatars.py  profile pictures uploaded from the profile page: stored, served, replaced
+#   impersonation.py  an admin viewing the app as a user (the admin dashboard's "view as"), and back
 #
 # Callers import THIS package (`from src.services import users as user_service`), not the files, so the
 # layout can move without touching them. Add to __all__ when a new function is meant for outside use.
 
 from src.services.users.avatars import AvatarNotFound, InvalidAvatar, remove_avatar, resolve_avatar_file, save_avatar
 from src.services.users.google import GoogleEmailNotVerified, GoogleEmailTaken, signin_google
+from src.services.users.impersonation import (
+    CannotImpersonate,
+    NotImpersonating,
+    start_impersonation,
+    stop_impersonation,
+)
 from src.services.users.password_reset import InvalidResetToken, request_password_reset, reset_password
 from src.services.users.users import (
     DuplicateUser,
@@ -40,6 +47,7 @@ from src.services.users.users import (
 
 __all__ = [
     "AvatarNotFound",
+    "CannotImpersonate",
     "DuplicateUser",
     "GoogleEmailNotVerified",
     "GoogleEmailTaken",
@@ -47,6 +55,7 @@ __all__ = [
     "InvalidCredentials",
     "InvalidResetToken",
     "NotAGuest",
+    "NotImpersonating",
     "UserNotFound",
     "WrongPassword",
     "authenticate",
@@ -62,5 +71,7 @@ __all__ = [
     "resolve_avatar_file",
     "save_avatar",
     "signin_google",
+    "start_impersonation",
+    "stop_impersonation",
     "update",
 ]

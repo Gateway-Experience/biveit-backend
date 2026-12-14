@@ -48,6 +48,13 @@ from src.utils.logging import log_http_error
 router = APIRouter()
 
 
+def _with_session_flags(updated_user: User, session_user: User) -> User:
+    """[Pure] A freshly re-read user record, plus what the session (not the row) says about it -- impersonated_by
+    (utils/auth). The /me endpoints hand back the record for the FE to swap into its user state, and without this
+    an admin's "viewing as" banner would vanish on a profile edit."""
+    return {**updated_user, **pydash.pick(session_user, "impersonated_by")}
+
+
 @router.get("/me")
 async def get_me(response: Response, user: User = Depends(get_current_user)) -> User:
     """The authenticated caller's own record, returned BARE (not wrapped in an envelope) -- the FE
@@ -67,7 +74,7 @@ async def update_me(body: UpdateMeRequest, request: Request, user: User = Depend
     rejects anything else; exclude_unset means an omitted field is left alone rather than nulled."""
     try:
         # Bare, like GET /me -- the FE swaps the response straight into its user state.
-        return await user_service.update(user["id"], body.model_dump(exclude_unset=True))
+        return _with_session_flags(await user_service.update(user["id"], body.model_dump(exclude_unset=True)), user)
     except user_service.UserNotFound as error:
         # The user authenticated a moment ago, so this means they were deleted mid-request.
         raise HTTPException(status_code=404, detail="USER_NOT_FOUND") from error
@@ -132,7 +139,7 @@ async def upload_avatar(request: Request, file: UploadFile = File(...), user: Us
     INVALID_AVATAR for anything but a PNG / JPEG / GIF / WebP within the size limit."""
     try:
         # One byte over the limit is enough to know it's too big, without reading a huge file whole.
-        return await user_service.save_avatar(user, await file.read(AVATAR_MAX_BYTES + 1))
+        return _with_session_flags(await user_service.save_avatar(user, await file.read(AVATAR_MAX_BYTES + 1)), user)
     except user_service.InvalidAvatar as error:
         raise HTTPException(status_code=400, detail="INVALID_AVATAR") from error
     except user_service.UserNotFound as error:
@@ -145,7 +152,7 @@ async def upload_avatar(request: Request, file: UploadFile = File(...), user: Us
 @router.delete("/me/avatar")
 async def delete_avatar(request: Request, user: User = Depends(get_current_user)) -> User:
     try:
-        return await user_service.remove_avatar(user)
+        return _with_session_flags(await user_service.remove_avatar(user), user)
     except user_service.UserNotFound as error:
         raise HTTPException(status_code=404, detail="USER_NOT_FOUND") from error
     except Exception as error:

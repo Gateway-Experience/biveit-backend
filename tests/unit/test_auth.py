@@ -25,7 +25,7 @@ def _creds(token: str | None):
 def test_mint_and_decode_round_trip(monkeypatch):
     monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
     token = auth.mint_access_token(1, "alice", "USER")
-    assert auth._decode_subject(token) == 1
+    assert auth._decode_session(token) == (1, None)
 
 
 def test_mint_refuses_without_secret(monkeypatch):
@@ -38,12 +38,12 @@ def test_mint_refuses_without_secret(monkeypatch):
 def test_decode_rejects_foreign_signature(monkeypatch):
     monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
     forged = jwt.encode({"sub": "whoever"}, _OTHER_SECRET, algorithm="HS256")
-    assert auth._decode_subject(forged) is None
+    assert auth._decode_session(forged) is None
 
 
 def test_decode_returns_none_without_secret(monkeypatch):
     monkeypatch.setattr(auth.settings, "jwt_secret", "")
-    assert auth._decode_subject("anything") is None
+    assert auth._decode_session("anything") is None
 
 
 # --- get_current_user: strict, 401 on anything wrong ---
@@ -172,3 +172,43 @@ def test_maybe_superuser_reports_without_raising(monkeypatch):
     assert auth.get_maybe_superuser(_creds("secret")) is True
     assert auth.get_maybe_superuser(_creds("nope")) is False
     assert auth.get_maybe_superuser(_creds(None)) is False
+
+
+# --- Impersonation: an admin's "view as" token (the `act` claim) ---
+
+
+def _patch_users(monkeypatch, records):
+    async def fake_get(user_id):
+        return records.get(user_id)
+
+    monkeypatch.setattr(auth.users, "get", fake_get)
+
+
+async def test_an_impersonation_token_resolves_to_the_user_flagged_with_the_admin(monkeypatch):
+    monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
+    _patch_users(monkeypatch, {1: {"id": 1, "role": "ADMIN"}, 2: {"id": 2, "role": None}})
+    token = auth.mint_access_token(2, "bob", "USER", impersonated_by=1)
+    user = await auth.get_current_user(_creds(token), None)
+    assert user == {"id": 2, "role": None, "impersonated_by": 1}
+    assert auth.is_impersonating(user) and not auth.is_impersonating({"id": 2})
+
+
+def test_an_impersonation_token_is_short_lived(monkeypatch):
+    monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
+    claims = jwt.decode(auth.mint_access_token(2, "bob", "USER", impersonated_by=1), _SECRET, algorithms=["HS256"])
+    assert claims["act"] == {"sub": "1"}
+    assert claims["exp"] - claims["iat"] == auth.IMPERSONATION_EXPIRY_SECONDS
+
+
+async def test_an_impersonation_token_dies_with_the_admins_role(monkeypatch):
+    # Demoting (or deleting) the admin ends every "view as" session they have open.
+    monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
+    _patch_users(monkeypatch, {1: {"id": 1, "role": None}, 2: {"id": 2, "role": None}})
+    token = auth.mint_access_token(2, "bob", "USER", impersonated_by=1)
+    assert await auth.get_current_user_optional(_creds(token), None) is None
+
+
+def test_a_malformed_actor_claim_is_rejected(monkeypatch):
+    monkeypatch.setattr(auth.settings, "jwt_secret", _SECRET)
+    token = jwt.encode({"sub": "2", "act": {"sub": "nobody"}}, _SECRET, algorithm="HS256")
+    assert auth._decode_session(token) is None
