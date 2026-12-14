@@ -64,7 +64,11 @@ setup it needs, and how to check it by hand.
    `#!/bin/sh\nsystemctl reload nginx` (executable). certbot's timer does the renewing.
 4. sudoers for the backend's user, on top of what dev sites already have (tee/rm in the sites folder, `nginx -t`,
    `systemctl reload nginx`): `/usr/bin/certbot certonly *`.
-5. Mongo listening on the projects' network gateway with auth on -- already needed by dev containers.
+5. The probe file, so www (and anything behind a proxy like Cloudflare) can be told to reach this server
+   (`sites.reaches_server`): `head -c 24 /dev/urandom | base64 | tr -d '/+=' | sudo tee
+   /var/www/certbot/.well-known/acme-challenge/biveit-probe`. Any random token: it only has to be this server's.
+   Without it, the check falls back to "the A record is this server's IP".
+6. Mongo listening on the projects' network gateway with auth on -- already needed by dev containers.
 
 ## Check it by hand
 

@@ -3,8 +3,11 @@
 # payment -- registering a bought domain, or refunding it when it's gone. Payments, the registrar, DNS and the
 # tables are faked.
 
+import asyncio
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
+import aiohttp
 import pytest
 
 from src.config import settings
@@ -413,6 +416,7 @@ def dns(monkeypatch):
     monkeypatch.setattr(settings, "frontend_url", "https://app.biveit.com")
     monkeypatch.setattr(sites, "_resolve", resolve)
     monkeypatch.setattr(sites.site_domains_repo, "find", find)
+    monkeypatch.setattr(settings, "certbot_webroot", "/nonexistent-webroot")  # no probe file: the A-record check
     return state
 
 
@@ -1071,3 +1075,89 @@ async def test_a_project_kept_by_what_was_bought_is_refused_before_anything_happ
 
     with pytest.raises(project_service.ProjectCantBeRemoved):
         await remove({"id": 7})
+
+
+# --- reaches_server: the probe through a domain (proxies included) ---
+
+
+class _FakeProbeResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self.content = self
+        self._body = body
+
+    async def read(self, limit):
+        return self._body[:limit]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+@pytest.fixture
+def probe(tmp_path, monkeypatch):
+    """A probe file in a temp webroot, and what fetching it through each domain answers ((status, body), or an
+    exception to raise)."""
+    (tmp_path / ".well-known" / "acme-challenge").mkdir(parents=True)
+    (tmp_path / ".well-known" / "acme-challenge" / "biveit-probe").write_text("tok123\n")
+    state = {"answers": {}, "fetched": []}
+
+    class _Session:
+        def get(self, url, **kwargs):
+            state["fetched"] = [*state["fetched"], url]
+            answer = state["answers"].get(urlsplit(url).hostname, aiohttp.ClientConnectionError())
+            if isinstance(answer, Exception):
+                raise answer
+            return _FakeProbeResponse(*answer)
+
+    monkeypatch.setattr(settings, "public_hosting", True)
+    monkeypatch.setattr(settings, "certbot_webroot", str(tmp_path))
+    monkeypatch.setattr(sites.http, "session", lambda: _Session())
+    return state
+
+
+async def test_a_domain_reaches_us_when_our_probe_comes_back_through_it(probe):
+    probe["answers"] = {
+        "www.proxied.vn": (200, b"tok123"),  # a proxy in front of us: its IP isn't ours, the traffic is
+        "www.elsewhere.com": (200, b"someone else's file"),
+        "www.parked.com": (404, b""),
+    }
+    assert await sites.reaches_server("www.proxied.vn")
+    assert probe["fetched"] == ["http://www.proxied.vn/.well-known/acme-challenge/biveit-probe"]
+    for domain in ["www.elsewhere.com", "www.parked.com", "www.nothing-there.com"]:
+        assert not await sites.reaches_server(domain)
+
+
+async def test_without_the_probe_file_it_falls_back_to_the_a_record(probe, monkeypatch, tmp_path):
+    (tmp_path / ".well-known" / "acme-challenge" / "biveit-probe").unlink()
+
+    async def is_pointed_at_server(domain):
+        return domain == "www.direct.com"
+
+    monkeypatch.setattr(sites, "is_pointed_at_server", is_pointed_at_server)
+    assert await sites.reaches_server("www.direct.com") and not await sites.reaches_server("www.other.com")
+    assert probe["fetched"] == []
+
+
+async def test_a_proxied_domain_counts_as_pointed_at_us_and_its_aaaa_can_stay(dns, monkeypatch):
+    # Behind a proxy: DNS answers with the proxy's addresses (v4 and v6), the probe comes back through it anyway.
+    check = await deployments.check_external_domain(_PROJECT, "anthair.vn")
+    txt_value = check["records"][1]["value"]
+    dns["answers"] = {
+        ("anthair.vn", "A"): {"103.56.163.10"},
+        ("anthair.vn", "AAAA"): {"2001:db8::1"},
+        ("_biveit-verify.anthair.vn", "TXT"): {txt_value},
+    }
+
+    async def reaches_server(domain):
+        return domain == "anthair.vn"
+
+    monkeypatch.setattr(sites, "reaches_server", reaches_server)
+    check = await deployments.check_external_domain(_PROJECT, "anthair.vn")
+    assert check["verified"] and [record["type"] for record in check["records"]] == ["A", "TXT", "CNAME"]
+    # Not reaching us either way: the A isn't found, and the AAAA must go as before.
+    monkeypatch.setattr(sites, "reaches_server", lambda domain: asyncio.sleep(0, False))
+    check = await deployments.check_external_domain(_PROJECT, "anthair.vn")
+    assert not check["verified"] and [record["type"] for record in check["records"]] == ["A", "TXT", "AAAA", "CNAME"]

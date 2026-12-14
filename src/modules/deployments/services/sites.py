@@ -10,13 +10,14 @@
 # One nginx file per project (utils/nginx), so setting up another domain simply overwrites the last one's.
 #
 # Proving ownership of a user's own domain takes two DNS records: an A record pointing at the server (traffic,
-# and the certificate) and a TXT record at _biveit-verify.<domain> holding a token derived from the project and
-# the domain -- so nothing is stored, and nobody can attach a domain that points at us but isn't theirs. And no
-# AAAA record: Let's Encrypt tries IPv6 first, so one pointing at the domain's old host fails the certificate.
+# and the certificate -- or, behind a proxy like Cloudflare, traffic that reaches us anyway: reaches_server) and a
+# TXT record at _biveit-verify.<domain> holding a token derived from the project and the domain -- so nothing is
+# stored, and nobody can attach a domain that points at us but isn't theirs. And no AAAA record (unless it's a
+# proxy's): Let's Encrypt tries IPv6 first, so one pointing at the domain's old host fails the certificate.
 #
 # WWW: a domain with a certificate of its own (not one of our subdomains, and not a www. one itself) also gets its
-# www. twin served, as a redirect to it -- but only while www's DNS points at us (the user's CNAME, or the record we
-# set on one we bought), and only if its certificate can be had. It's a best effort that never fails the domain's
+# www. twin served, as a redirect to it -- but only while www's traffic reaches us (reaches_server: the user's
+# CNAME, the record we set on one we bought, or a proxy in front of us), and only if its certificate can be had. It's a best effort that never fails the domain's
 # own setup: no www record just means no www. It isn't a site_domains row either -- it rides along with whatever
 # domain is being served, and what's served of it is the nginx file (is_www_served). A www record added after the
 # site went live is picked up by the launch sweep (deployments.ensure_www).
@@ -31,6 +32,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
+import aiohttp
 import dns.asyncresolver
 import dns.exception
 import pydash
@@ -42,13 +44,15 @@ from src.modules.deployments.constants import (
     DOMAIN_CHECK_TIMEOUT_SECONDS,
     DOMAIN_PROOF_PREFIX,
     SITE_NGINX_TEMPLATE,
+    SITE_PROBE_FILE,
+    SITE_PROBE_TIMEOUT_SECONDS,
     SITE_WWW_REDIRECT_NGINX_TEMPLATE,
     SiteDomainKind,
 )
 from src.modules.deployments.repositories import site_domains as site_domains_repo
 from src.modules.deployments.services import containers
 from src.services import devenv
-from src.utils import nginx, templates
+from src.utils import http, nginx, templates
 from src.utils.logging import log_error
 from src.utils.processes import run_command
 
@@ -125,8 +129,9 @@ async def find_taken_domains(project: Project, domains: list[str]) -> set[str]:
 async def check_external_domain(project: Project, domain: str) -> dict:
     """Whether a user's own domain can be attached to the project, and whether its DNS records are in place:
     {domain (normalized), blocked: None | "invalid" | "ours" | "taken", records: [{type, name, value, action,
-    found}], verified}. action "add": a record the user must have (the A and the TXT); "remove": one they must take
-    off (any AAAA, listed only when there is one); "optional": the www CNAME, only for www.<domain> to work too.
+    found}], verified}. action "add": a record the user must have (the A -- found too when a proxy in front of us gets
+    the traffic here, see reaches_server -- and the TXT); "remove": one they must take off (any AAAA, listed only when
+    there is one, and not behind a proxy: then it's the proxy's); "optional": the www CNAME, only for www.<domain> to work too.
     verified = every "add" found and no "remove" left. The lookups
     ask public resolvers, not the server's cache, so a record the user
     just added shows up as soon as it's out there. Without settings.public_hosting (a dev box), every record counts
@@ -150,12 +155,21 @@ async def check_external_domain(project: Project, domain: str) -> dict:
         else ({settings.server_public_ip}, {proof_value}, set())
     )
     www_domain = to_www_domain(normalized)
+    is_pointed_directly = settings.server_public_ip in a_values
+    # Intentions: a proxy in front of us (Cloudflare and the like) answers DNS with its own addresses, so the A record
+    # can't be ours -- the probe asks whether the traffic gets here anyway. Only asked when the A record isn't ours.
+    # (asyncio.sleep(0, False): an awaitable False, for a check that needn't run.)
+    is_proxied, www_reaches_us = await asyncio.gather(
+        asyncio.sleep(0, False) if is_pointed_directly else reaches_server(normalized),
+        reaches_server(www_domain) if www_domain else asyncio.sleep(0, False),
+    )
     records = [
-        {"type": "A", "name": normalized, "value": settings.server_public_ip, "action": "add", "found": settings.server_public_ip in a_values},
+        {"type": "A", "name": normalized, "value": settings.server_public_ip, "action": "add", "found": is_pointed_directly or is_proxied},
         {"type": "TXT", "name": proof_name, "value": proof_value, "action": "add", "found": proof_value in txt_values},
-        *[{"type": "AAAA", "name": normalized, "value": value, "action": "remove", "found": True} for value in sorted(aaaa_values)],
+        # Behind a proxy the AAAA is the proxy's, forwarding to us like its IPv4 one: nothing to take off then.
+        *[{"type": "AAAA", "name": normalized, "value": value, "action": "remove", "found": True} for value in ([] if is_proxied else sorted(aaaa_values))],
         # Not needed for the domain itself: only so www.<domain> works too (see the top of this file).
-        *([{"type": "CNAME", "name": www_domain, "value": normalized, "action": "optional", "found": await is_pointed_at_server(www_domain)}] if www_domain else []),
+        *([{"type": "CNAME", "name": www_domain, "value": normalized, "action": "optional", "found": www_reaches_us}] if www_domain else []),
     ]  # fmt: skip
     required_records = [record for record in records if record["action"] != "optional"]
     return {
@@ -173,6 +187,40 @@ async def is_pointed_at_server(domain: str) -> bool:
     if not settings.public_hosting:
         return True
     return settings.server_public_ip in await _resolve(domain, "A")
+
+
+async def reaches_server(domain: str) -> bool:
+    """Whether plain-http traffic for `domain` lands on this server -- pointed straight at us, or through a proxy in
+    front of us (Cloudflare and the like: their DNS answers with the proxy's address, so an A-record check says no).
+    The question Let's Encrypt's webroot challenge asks too: fetch the probe file through the domain (redirects
+    followed, like Let's Encrypt does) and see whether it's ours. Without the probe file (a server not set up for it)
+    it falls back to is_pointed_at_server. Always yes without settings.public_hosting (a dev box).
+    Fetching a URL a user's DNS decides where it goes: only a fixed path, a short timeout, and the answer is a yes/no
+    -- nothing of the response goes anywhere. [I/O: reads]"""
+    if not settings.public_hosting:
+        return True
+    token = await asyncio.to_thread(_read_probe_token)
+    if not token:
+        return await is_pointed_at_server(domain)
+    try:
+        async with http.session().get(
+            f"http://{domain}/{SITE_PROBE_FILE}",
+            max_redirects=3,
+            timeout=aiohttp.ClientTimeout(total=SITE_PROBE_TIMEOUT_SECONDS),
+        ) as response:
+            body = await response.content.read(len(token) + 64)
+    except (aiohttp.ClientError, TimeoutError):
+        return False
+    return response.status == 200 and body.decode(errors="replace").strip() == token
+
+
+def _read_probe_token() -> str | None:
+    """[I/O] The probe file's token, None when the server has none."""
+    try:
+        with open(os.path.join(settings.certbot_webroot, SITE_PROBE_FILE), encoding="utf-8") as probe_file:
+            return probe_file.read().strip() or None
+    except FileNotFoundError:
+        return None
 
 
 def get_domain_proof_token(project: Project, domain: str) -> str:
@@ -266,7 +314,7 @@ async def _ensure_www_certificate(project: Project, domain: str) -> bool:
     certificate (got here if it hadn't). Never raises -- a failure is logged and just means no www this time, as
     it must never take the domain's own setup down with it."""
     www_domain = to_www_domain(domain)
-    if www_domain is None or not await is_pointed_at_server(www_domain):
+    if www_domain is None or not await reaches_server(www_domain):
         return False
     try:
         await _ensure_certificate(www_domain)

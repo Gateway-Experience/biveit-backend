@@ -680,7 +680,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "nginx_sites_dir", str(tmp_path))
     monkeypatch.setattr(sites, "run_command", fake_run_command)
     monkeypatch.setattr(nginx, "run_command", fake_run_command)
-    monkeypatch.setattr(sites, "is_pointed_at_server", is_pointed_at_server)
+    monkeypatch.setattr(sites, "reaches_server", is_pointed_at_server)
     monkeypatch.setattr(sites, "log_error", lambda *args, **kwargs: None)
     return state
 
@@ -748,7 +748,7 @@ def www_world(monkeypatch):
     monkeypatch.setattr(settings, "prod_domain", "sites.biveit.app")
     monkeypatch.setattr(deployment_service.sites, "get_active_domain", get_active_domain)
     monkeypatch.setattr(deployment_service.sites, "is_www_served", is_www_served)
-    monkeypatch.setattr(deployment_service.sites, "is_pointed_at_server", is_pointed_at_server)
+    monkeypatch.setattr(deployment_service.sites, "reaches_server", is_pointed_at_server)
     monkeypatch.setattr(deployment_service.sites, "ensure_site", ensure_site)
     monkeypatch.setattr(deployment_service.redis, "set_if_absent", set_if_absent)
     monkeypatch.setattr(deployment_service.redis, "delete", delete)
