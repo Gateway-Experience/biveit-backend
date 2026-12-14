@@ -15,6 +15,10 @@
 #   POST /projects/{id}/launch/checkout           (auth)  {plan} or {domain, registrant} (after a plan) ->
 #                                                         {product, url}: one thing to pay for
 #   POST /projects/{id}/launch/plan/upgrade       (auth)  the running monthly plan -> yearly (no checkout page)
+#   DELETE /projects/{id}/launch/domains/{domain}  (auth)  take one of its domains off (a typo, say) -> {ok}. 409
+#                                                         DOMAIN_ACTIVE (switch away first), DOMAIN_PURCHASED (bought
+#                                                         through us), BUSY (being set up). Adding and switching stay
+#                                                         separate: adding never makes a domain active on a live site
 #   POST /projects/{id}/launch/domains/activate   (auth)  {domain}: switch the site to another of its domains (set up
 #                                                         in the background; the current one serves until then) ->
 #                                                         {domain, operation_id (the switch, to poll; null: none)}
@@ -124,6 +128,24 @@ async def add_own_domain(
         raise
     except checkouts.LaunchRefused as refusal:
         return _to_refusal(refusal)
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.delete("/projects/{project_id}/launch/domains/{domain}", response_model=None)
+async def remove_domain(
+    project_id: int, domain: str, request: Request, user: User = Depends(get_current_user)
+) -> dict | JSONResponse:
+    try:
+        await status.remove_domain(await _get_owned_project(project_id, user), domain)
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except checkouts.LaunchRefused as refusal:
+        return _to_refusal(refusal)
+    except deployments.InvalidDomain as error:
+        raise HTTPException(status_code=400, detail="DOMAIN_INVALID") from error
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
