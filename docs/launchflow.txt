@@ -98,7 +98,9 @@ On monthly:
     *) failure: error notice at the review/checkout screen
 
 On monthly and yearly:
-- If there are no servable domains, show an option to choose/buy domain (same as the domain screen above, no discount). We can also get here from checkout plan + domain and getting the domain from the registrar fails.
+- Always show an option to add a domain (same as the domain screen above, no discount): as many of their own as they like, though only one bought through us for now (DOMAIN_ALREADY_BOUGHT). Adding never moves a live site onto it: switching ("Use this domain") is its own action. We can also get here from checkout plan + domain and getting the domain from the registrar fails.
+  (Was "only if there are no servable domains" -- written before free subdomains, which count as servable, so a site live on one could never add a real domain.)
+- Any domain that isn't active, isn't being set up and wasn't bought through us can be removed (mostly: undoing a typo -- a domain belongs to one project platform-wide, so a mistyped one would block its real owner).
 
 Data model:
 ========

@@ -2,8 +2,8 @@
 # from payments (what's bought), deployments (the site, its domains) and the domain events, folded into one
 # `stage` the UI can switch on (to_stage). Reading it also nudges fulfilment along when something's still pending
 # (a domain's DNS appearing, say), so polling the status is what moves a waiting launch forward.
-# Also: the user adding their own domain, switching the site to another of its domains, and the list of all their
-# deployed sites.
+# Also: the user adding their own domain, removing one, switching the site to another of its domains, and the list of
+# all their deployed sites.
 # The domain terms (attached, servable, active) are docs/launchflow.txt's "Domains".
 
 import asyncio
@@ -265,6 +265,24 @@ async def add_own_domain(project: Project, domain: str) -> dict:
         raise LaunchRefused("DOMAIN_TAKEN") from error
     spawn(fulfilment.fulfil(project["id"]))
     return own_domain_check
+
+
+async def remove_domain(project: Project, domain: str) -> None:
+    """Take a domain off the project -- mostly for undoing a typo, since adding one's own domain is instant and a
+    domain belongs to one project platform-wide (left there, a mistyped name blocks whoever really owns it). Removing
+    one that isn't there is a no-op. Raises LaunchRefused: DOMAIN_ACTIVE (the site's served on it: switch away
+    first), DOMAIN_PURCHASED (bought through us: still billed, so it stays until cancelling one is a thing), BUSY
+    (it's being set up right now)."""
+    row = pydash.find(await deployments.get_site_domains(project), {"domain": deployments.normalize_domain(domain)})
+    if row is None:
+        return
+    if row["activated_at"]:
+        raise LaunchRefused("DOMAIN_ACTIVE")
+    if row["kind"] == deployments.SiteDomainKind.PURCHASED:
+        raise LaunchRefused("DOMAIN_PURCHASED")
+    if (await deployments.get_activation(project))["domain"] == row["domain"]:
+        raise LaunchRefused("BUSY")
+    await deployments.detach_domain(project, row["domain"])
 
 
 async def activate_domain(project: Project, domain: str) -> UUID | None:

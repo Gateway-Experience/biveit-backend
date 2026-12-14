@@ -872,6 +872,51 @@ async def test_what_a_switch_needs(switch_world, changes, code):
     assert switch_world["set_up"] == []
 
 
+@pytest.fixture
+def remove_world(monkeypatch):
+    """The attached domains, the one being set up (None: none), and detaching faked."""
+    state = {"attached": [], "setting_up": None, "detached": []}
+
+    async def get_site_domains(project):
+        return state["attached"]
+
+    async def get_activation(project):
+        return {"domain": state["setting_up"], "failure": None}
+
+    async def detach_domain(project, domain):
+        state["detached"] = [*state["detached"], domain]
+
+    monkeypatch.setattr(status.deployments, "get_site_domains", get_site_domains)
+    monkeypatch.setattr(status.deployments, "get_activation", get_activation)
+    monkeypatch.setattr(status.deployments, "detach_domain", detach_domain)
+    return state
+
+
+async def test_removing_a_mistyped_domain(remove_world):
+    remove_world["attached"] = [
+        {"domain": "bakery.biveitapp.com", "kind": "subdomain", "activated_at": _NOW},
+        {"domain": "bakry.com", "kind": "external", "activated_at": None},
+    ]
+    await status.remove_domain(_PROJECT, "Bakry.com")
+    await status.remove_domain(_PROJECT, "never-added.com")  # nothing there: nothing to do
+    assert remove_world["detached"] == ["bakry.com"]
+
+
+@pytest.mark.parametrize(
+    ("row", "setting_up", "code"),
+    [
+        ({"kind": "external", "activated_at": _NOW}, None, "DOMAIN_ACTIVE"),
+        ({"kind": "purchased", "activated_at": None}, None, "DOMAIN_PURCHASED"),
+        ({"kind": "external", "activated_at": None}, "bakery.com", "BUSY"),
+    ],
+)
+async def test_what_cant_be_removed(remove_world, row, setting_up, code):
+    remove_world.update({"attached": [{"domain": "bakery.com", **row}], "setting_up": setting_up})
+    with pytest.raises(checkouts.LaunchRefused, match=code):
+        await status.remove_domain(_PROJECT, "bakery.com")
+    assert remove_world["detached"] == []
+
+
 _DEPLOYED_PROJECT = {"id": 7, "name": "Bakery"}
 _ACTIVATED_AT = datetime(2026, 3, 1, tzinfo=UTC)
 
