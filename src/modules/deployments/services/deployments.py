@@ -137,6 +137,28 @@ async def activate_domain(project: Project, conversation_id: int, domain: str) -
     return operation_id
 
 
+async def ensure_www(project: Project) -> None:
+    """Serve the active domain's www. twin (sites.py's WWW) once its DNS points at us -- for a www record the user
+    added after the site went live; one there already at a release is picked up by that release. Done under the
+    deployment lock, so it can't write the nginx file over a switch or a deployment in flight (that one includes www
+    by itself anyway: it's simply skipped). A www that can't get its certificate is tried again at most once per
+    _WWW_ATTEMPT_SECONDS: Let's Encrypt limits failed attempts, and the launch sweep comes by every few minutes.
+    Cheap when there's nothing to do: a file read, and a DNS lookup while www isn't served. [I/O]"""
+    domain = await sites.get_active_domain(project)
+    if domain is None or sites.to_www_domain(domain) is None or await sites.is_www_served(project, domain):
+        return
+    if not await sites.is_pointed_at_server(sites.to_www_domain(domain)):
+        return
+    if not await redis.set_if_absent(f"deployment:www-attempt:{project['id']}", _WWW_ATTEMPT_SECONDS):
+        return
+    if not await redis.set_if_absent(_get_lock_key(project["id"]), DEPLOYMENT_LOCK_TTL_SECONDS):
+        return
+    try:
+        await sites.ensure_site(project, [domain])
+    finally:
+        await redis.delete(_get_lock_key(project["id"]))
+
+
 async def get_domain_switch(project: Project, operation_id: UUID) -> dict | None:
     """How a domain switch (activate_domain's operation) went: {operation_id, domain, state: running | succeeded |
     failed | interrupted, cause, error, started_at, finished_at} -- None if it isn't one of this project's.
@@ -458,6 +480,10 @@ async def _record(
 
 def _to_error_text(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"[-DEPLOYMENT_ERROR_CHARS:]
+
+
+# How often a www. that doesn't get its certificate is tried again by ensure_www.
+_WWW_ATTEMPT_SECONDS = 60 * 60
 
 
 def _get_lock_key(project_id: int) -> str:

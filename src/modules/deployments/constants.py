@@ -16,6 +16,8 @@ SITE_CONTAINER_LIMITS = {"memory": "512m", "cpus": "0.5", "pids": 512, "tmp_size
 # the last one is the BOILERPLATE's (relative to BOILERPLATE_DIR): the app knows its own config keys.
 SITE_IMAGE_DIR = "data/deployments/image"
 SITE_NGINX_TEMPLATE = "data/deployments/nginx-site.conf.tmpl"
+# A served domain's www. twin, redirecting to it (sites.to_www_domain).
+SITE_WWW_REDIRECT_NGINX_TEMPLATE = "data/deployments/nginx-www-redirect.conf.tmpl"
 SITE_ENV_TEMPLATE = "backend/.env.prod.tmpl"
 # The site's apps are built in a throwaway container (services/images): the devenv image running SITE_BUILD_SCRIPT
 # as SITE_BUILD_UID, with these ceilings. The whole build (install + compile) has SITE_BUILD_TIMEOUT_SECONDS.

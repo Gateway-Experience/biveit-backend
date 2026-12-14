@@ -17,6 +17,7 @@ from src.modules.deployments.services.deployments import (
     NothingToDeploy,
     activate_domain,
     deploy,
+    ensure_www,
     get_activation,
     get_deployment_status,
     get_domain_switch,
@@ -38,6 +39,7 @@ from src.modules.deployments.services.sites import (
     normalize_domain,
     set_domains,
     to_site_urls,
+    to_www_domain,
 )
 from src.modules.deployments.services.sources import NothingToDownload, archive_workspace
 
@@ -56,6 +58,7 @@ __all__ = [
     "check_external_domain",
     "deploy",
     "detach_domain",
+    "ensure_www",
     "find_projects_with_active_domain",
     "find_taken_domains",
     "get_activation",
@@ -70,4 +73,5 @@ __all__ = [
     "normalize_domain",
     "set_domains",
     "to_site_urls",
+    "to_www_domain",
 ]

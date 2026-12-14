@@ -14,6 +14,13 @@
 # the domain -- so nothing is stored, and nobody can attach a domain that points at us but isn't theirs. And no
 # AAAA record: Let's Encrypt tries IPv6 first, so one pointing at the domain's old host fails the certificate.
 #
+# WWW: a domain with a certificate of its own (not one of our subdomains, and not a www. one itself) also gets its
+# www. twin served, as a redirect to it -- but only while www's DNS points at us (the user's CNAME, or the record we
+# set on one we bought), and only if its certificate can be had. It's a best effort that never fails the domain's
+# own setup: no www record just means no www. It isn't a site_domains row either -- it rides along with whatever
+# domain is being served, and what's served of it is the nginx file (is_www_served). A www record added after the
+# site went live is picked up by the launch sweep (deployments.ensure_www).
+#
 # A domain right under settings.prod_domain uses our wildcard certificate, which already exists. Every other
 # one gets its own Let's Encrypt certificate from certbot's webroot challenge: the first one is answered by the
 # catch-all server set up once on the host (docs/plans/deployments.md), renewals by the site's own port-80
@@ -35,12 +42,14 @@ from src.modules.deployments.constants import (
     DOMAIN_CHECK_TIMEOUT_SECONDS,
     DOMAIN_PROOF_PREFIX,
     SITE_NGINX_TEMPLATE,
+    SITE_WWW_REDIRECT_NGINX_TEMPLATE,
     SiteDomainKind,
 )
 from src.modules.deployments.repositories import site_domains as site_domains_repo
 from src.modules.deployments.services import containers
 from src.services import devenv
 from src.utils import nginx, templates
+from src.utils.logging import log_error
 from src.utils.processes import run_command
 
 # A plain host name, lower case: labels of letters, digits and inner hyphens, and a letters-only TLD. Strict
@@ -117,7 +126,8 @@ async def check_external_domain(project: Project, domain: str) -> dict:
     """Whether a user's own domain can be attached to the project, and whether its DNS records are in place:
     {domain (normalized), blocked: None | "invalid" | "ours" | "taken", records: [{type, name, value, action,
     found}], verified}. action "add": a record the user must have (the A and the TXT); "remove": one they must take
-    off (any AAAA, listed only when there is one). verified = every "add" found and no "remove" left. The lookups
+    off (any AAAA, listed only when there is one); "optional": the www CNAME, only for www.<domain> to work too.
+    verified = every "add" found and no "remove" left. The lookups
     ask public resolvers, not the server's cache, so a record the user
     just added shows up as soon as it's out there. Without settings.public_hosting (a dev box), every record counts
     as found. [I/O: reads]"""
@@ -139,16 +149,21 @@ async def check_external_domain(project: Project, domain: str) -> dict:
         if settings.public_hosting
         else ({settings.server_public_ip}, {proof_value}, set())
     )
+    www_domain = to_www_domain(normalized)
     records = [
         {"type": "A", "name": normalized, "value": settings.server_public_ip, "action": "add", "found": settings.server_public_ip in a_values},
         {"type": "TXT", "name": proof_name, "value": proof_value, "action": "add", "found": proof_value in txt_values},
         *[{"type": "AAAA", "name": normalized, "value": value, "action": "remove", "found": True} for value in sorted(aaaa_values)],
+        # Not needed for the domain itself: only so www.<domain> works too (see the top of this file).
+        *([{"type": "CNAME", "name": www_domain, "value": normalized, "action": "optional", "found": await is_pointed_at_server(www_domain)}] if www_domain else []),
     ]  # fmt: skip
+    required_records = [record for record in records if record["action"] != "optional"]
     return {
         "domain": normalized,
         "blocked": blocked,
         "records": records,
-        "verified": blocked is None and all(record["found"] == (record["action"] == "add") for record in records),
+        "verified": blocked is None
+        and all(record["found"] == (record["action"] == "add") for record in required_records),
     }
 
 
@@ -205,7 +220,7 @@ async def ensure_site(project: Project, domains: list[str]) -> None:
     box): the site stays on its localhost port. Raises SiteSetupFailed."""
     if not settings.public_hosting:
         return
-    site_path = os.path.join(settings.nginx_sites_dir, f"biveit-site-{project['id']}.conf")
+    site_path = _get_site_path(project)
     if not domains:
         await nginx.remove_site(site_path)
         return
@@ -216,12 +231,14 @@ async def ensure_site(project: Project, domains: list[str]) -> None:
 
 
 async def _ensure_site_files(project: Project, domains: list[str], site_path: str) -> None:
-    """ensure_site's work: the certificates, then the nginx file."""
+    """ensure_site's work: the certificates (the domains', then their www. twins' -- see the top of this file), then
+    the nginx file."""
     # One at a time: certbot holds a lock while it runs.
     for domain in domains:
         if not _is_under_wildcard(domain):
             await _ensure_certificate(domain)
-    site_text = "\n".join(
+    www_hosts = [domain for domain in domains if await _ensure_www_certificate(project, domain)]
+    site_blocks = [
         templates.render_template_file(
             SITE_NGINX_TEMPLATE,
             {
@@ -233,8 +250,49 @@ async def _ensure_site_files(project: Project, domains: list[str], site_path: st
             },
         )
         for domain in domains
-    )
-    await nginx.ensure_site(site_path, site_text)
+    ]
+    www_blocks = [
+        templates.render_template_file(
+            SITE_WWW_REDIRECT_NGINX_TEMPLATE,
+            {"host": domain, "www_host": to_www_domain(domain), "project_id": project["id"], "settings": settings},
+        )
+        for domain in www_hosts
+    ]
+    await nginx.ensure_site(site_path, "\n".join([*site_blocks, *www_blocks]))
+
+
+async def _ensure_www_certificate(project: Project, domain: str) -> bool:
+    """Whether `domain`'s www. twin can be served: it has one, public DNS points it at us, and it has its
+    certificate (got here if it hadn't). Never raises -- a failure is logged and just means no www this time, as
+    it must never take the domain's own setup down with it."""
+    www_domain = to_www_domain(domain)
+    if www_domain is None or not await is_pointed_at_server(www_domain):
+        return False
+    try:
+        await _ensure_certificate(www_domain)
+    except Exception as error:
+        log_error(error, f"no certificate for {www_domain}", {"project_id": project["id"], "domain": www_domain})
+        return False
+    return True
+
+
+def to_www_domain(domain: str) -> str | None:
+    """[Pure-ish] The www. twin served alongside `domain` (see the top of this file), or None when it has none: a
+    subdomain of ours (under the wildcard certificate, and not ours to hand out), or one that's www. already."""
+    return None if _is_under_wildcard(domain) or domain.startswith("www.") else f"www.{domain}"
+
+
+async def is_www_served(project: Project, domain: str) -> bool:
+    """Whether the site's nginx file already serves `domain`'s www. twin -- the file is the record of it. [I/O:
+    reads]"""
+    www_domain = to_www_domain(domain)
+    site_text = await nginx.read_site(_get_site_path(project))
+    return bool(www_domain and site_text and f"server_name {www_domain};" in site_text)
+
+
+def _get_site_path(project: Project) -> str:
+    """[Pure-ish]"""
+    return os.path.join(settings.nginx_sites_dir, f"biveit-site-{project['id']}.conf")
 
 
 def _is_under_wildcard(domain: str) -> bool:
