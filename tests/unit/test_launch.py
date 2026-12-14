@@ -419,7 +419,7 @@ def dns(monkeypatch):
 async def test_a_users_own_domain_is_verified_once_both_records_are_there(dns):
     check = await deployments.check_external_domain(_PROJECT, "https://Shop.Example.com/about")
     assert check["domain"] == "shop.example.com" and check["blocked"] is None and not check["verified"]
-    a_record, txt_record = check["records"]
+    a_record, txt_record, www_record = check["records"]
     assert (a_record["name"], a_record["value"], txt_record["name"]) == (
         "shop.example.com",
         "57.0.0.1",
@@ -432,6 +432,12 @@ async def test_a_users_own_domain_is_verified_once_both_records_are_there(dns):
     # The token is the project's: another project's record doesn't prove anything for this one.
     other = await deployments.check_external_domain({**_PROJECT, "id": 43}, "shop.example.com")
     assert other["records"][1]["value"] != txt_record["value"] and not other["verified"]
+    # www is only ever suggested: verified without it, and found once it points at us.
+    assert www_record == {
+        "type": "CNAME", "name": "www.shop.example.com", "value": "shop.example.com", "action": "optional", "found": False,
+    }  # fmt: skip
+    dns["answers"] = {**dns["answers"], ("www.shop.example.com", "A"): {"57.0.0.1"}}
+    assert (await deployments.check_external_domain(_PROJECT, "shop.example.com"))["records"][2]["found"]
 
 
 async def test_on_a_dev_box_public_dns_checks_count_as_passed(dns, monkeypatch):
@@ -579,6 +585,9 @@ def fulfilment_world(monkeypatch):
             {**row, "activated_at": state["now"] if row["domain"] == domain else None} for row in state["attached"]
         ]
 
+    async def ensure_www(project):
+        state["www_ensured"] = [*state.get("www_ensured", []), project["id"]]
+
     async def revoke_subscription(subscription):
         state["cancelled"] = [*state["cancelled"], subscription["provider_ref"]]
 
@@ -607,6 +616,7 @@ def fulfilment_world(monkeypatch):
         (fulfilment.deployments, "is_pointed_at_server", is_pointed_at_server),
         (fulfilment.deployments, "get_activation", get_activation),
         (fulfilment.deployments, "activate_domain", activate_domain),
+        (fulfilment.deployments, "ensure_www", ensure_www),
         (fulfilment.agent_service, "get_current_conversation", get_current_conversation),
     ]:
         monkeypatch.setattr(target, name, fake)
@@ -625,8 +635,12 @@ async def test_a_paid_domain_is_registered_pointed_at_us_attached_and_set_up(ful
     assert fulfilment_world["registrations"] == [
         (2, "sub-1", {"domain": "cozy.com", "registrar": "namecom", "registrar_order_id": 7, "paid_usd": 9.99}, "VN")
     ]
-    assert fulfilment_world["records"] == [{"host": "", "type": "A", "answer": "57.0.0.1", "ttl": 300}]
+    assert fulfilment_world["records"] == [
+        {"host": "", "type": "A", "answer": "57.0.0.1", "ttl": 300},
+        {"host": "www", "type": "CNAME", "answer": "cozy.com", "ttl": 300},  # so www.cozy.com works too
+    ]
     assert fulfilment_world["set_up"] == ["cozy.com"] and _active(fulfilment_world) == ["cozy.com"]
+    assert fulfilment_world["www_ensured"] == [42]
     # Run again (every status poll does): the registrar isn't asked again, nothing's set up again.
     await fulfilment.fulfil(42)
     assert len(fulfilment_world["registered"]) == 1 and fulfilment_world["set_up"] == ["cozy.com"]

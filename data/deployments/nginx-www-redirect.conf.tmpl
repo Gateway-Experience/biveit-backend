@@ -1,0 +1,28 @@
+# {{{www_host}}}: redirects to {{{host}}}, project {{{project_id}}}'s site, written by biveit (modules/deployments,
+# sites.to_www_domain). Rewritten at every deploy -- don't edit it here. Only there while www's DNS points at us
+# and its own certificate (certbot, webroot) could be had.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{{www_host}}};
+
+    # certbot's renewals answer here, so this stays on plain http.
+    location /.well-known/acme-challenge/ {
+        root {{{settings.certbot_webroot}}};
+    }
+
+    location / {
+        return 301 https://{{{host}}}$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{{www_host}}};
+
+    ssl_certificate /etc/letsencrypt/live/{{{www_host}}}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{{www_host}}}/privkey.pem;
+
+    return 301 https://{{{host}}}$request_uri;
+}

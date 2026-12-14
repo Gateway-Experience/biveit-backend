@@ -660,19 +660,123 @@ async def test_domains_are_normalized_and_anything_else_refused(monkeypatch):
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    """The host's commands (sudo certbot / tee / nginx) faked and recorded; sites in a temp folder."""
-    state = {"ran": []}
+    """The host's commands (sudo certbot / tee / nginx) faked and recorded; sites in a temp folder. `pointed`: the
+    names public DNS points at us (none, by default: no www); `failing_certs`: names certbot fails for."""
+    state = {"ran": [], "pointed": set(), "failing_certs": set()}
 
     async def fake_run_command(argv, cwd=None, input_text=None, timeout_seconds=600, env=None):
         state["ran"] = [*state["ran"], argv]
         state["written"] = input_text if argv[2:3] == ["tee"] else state.get("written")
+        if argv[2:3] == ["tee"]:
+            Path(argv[3]).write_text(input_text)  # like the real tee, so what's served can be read back
+        if "certbot" in argv and any(f"--domains={name}" in argv for name in state["failing_certs"]):
+            raise RuntimeError("certbot failed")
         return ""
+
+    async def is_pointed_at_server(domain):
+        return domain in state["pointed"]
 
     monkeypatch.setattr(settings, "public_hosting", True)  # a dev box's .env.local may turn it off
     monkeypatch.setattr(settings, "nginx_sites_dir", str(tmp_path))
     monkeypatch.setattr(sites, "run_command", fake_run_command)
     monkeypatch.setattr(nginx, "run_command", fake_run_command)
+    monkeypatch.setattr(sites, "is_pointed_at_server", is_pointed_at_server)
+    monkeypatch.setattr(sites, "log_error", lambda *args, **kwargs: None)
     return state
+
+
+def _cert_names(host):
+    return [argv[argv.index("certonly") :][3] for argv in host["ran"] if "certbot" in argv]
+
+
+async def test_www_rides_along_once_its_dns_points_at_us(host, monkeypatch):
+    monkeypatch.setattr(settings, "prod_domain", "sites.biveit.app")
+    host["pointed"] = {"www.shop.io"}
+    await sites.ensure_site(_PROJECT, ["shop.io"])
+    assert _cert_names(host) == ["--cert-name=shop.io", "--cert-name=www.shop.io"]
+    assert (
+        "server_name www.shop.io;" in host["written"] and "return 301 https://shop.io$request_uri;" in host["written"]
+    )
+    assert await sites.is_www_served(_PROJECT, "shop.io")
+
+
+async def test_no_www_without_its_record_or_certificate_and_the_domain_still_goes_up(host, monkeypatch):
+    monkeypatch.setattr(settings, "prod_domain", "sites.biveit.app")
+    await sites.ensure_site(_PROJECT, ["shop.io"])  # no www record
+    assert _cert_names(host) == ["--cert-name=shop.io"] and "www." not in host["written"]
+    host.update({"ran": [], "pointed": {"www.shop.io"}, "failing_certs": {"www.shop.io"}})
+    await sites.ensure_site(_PROJECT, ["shop.io"])  # www's certificate fails: logged, the domain unharmed
+    assert "server_name shop.io;" in host["written"] and "www." not in host["written"]
+    assert not await sites.is_www_served(_PROJECT, "shop.io")
+
+
+@pytest.mark.parametrize(
+    ("domain", "www_domain"),
+    [("shop.io", "www.shop.io"), ("www.shop.io", None), ("p42hash.sites.biveit.app", None)],
+)
+def test_which_domains_get_a_www(domain, www_domain, monkeypatch):
+    monkeypatch.setattr(settings, "prod_domain", "sites.biveit.app")
+    assert sites.to_www_domain(domain) == www_domain
+
+
+@pytest.fixture
+def www_world(monkeypatch):
+    """The active domain, whether its www is served / pointed at us, the redis keys taken, and setting up faked."""
+    state = {"active": "shop.io", "served": False, "pointed": True, "redis": set(), "set_up": []}
+
+    async def get_active_domain(project):
+        return state["active"]
+
+    async def is_www_served(project, domain):
+        return state["served"]
+
+    async def is_pointed_at_server(domain):
+        return state["pointed"]
+
+    async def set_if_absent(key, ttl_seconds, value="1"):
+        if key in state["redis"]:
+            return False
+        state["redis"] = {*state["redis"], key}
+        return True
+
+    async def delete(key):
+        state["redis"] = state["redis"] - {key}
+
+    async def ensure_site(project, domains):
+        state["set_up"] = [*state["set_up"], domains]
+
+    monkeypatch.setattr(settings, "prod_domain", "sites.biveit.app")
+    monkeypatch.setattr(deployment_service.sites, "get_active_domain", get_active_domain)
+    monkeypatch.setattr(deployment_service.sites, "is_www_served", is_www_served)
+    monkeypatch.setattr(deployment_service.sites, "is_pointed_at_server", is_pointed_at_server)
+    monkeypatch.setattr(deployment_service.sites, "ensure_site", ensure_site)
+    monkeypatch.setattr(deployment_service.redis, "set_if_absent", set_if_absent)
+    monkeypatch.setattr(deployment_service.redis, "delete", delete)
+    return state
+
+
+async def test_the_sweep_serves_a_www_that_showed_up_later(www_world):
+    await deployments.ensure_www(_PROJECT)
+    assert www_world["set_up"] == [["shop.io"]]
+    assert www_world["redis"] == {"deployment:www-attempt:42"}  # the lock's released, the attempt remembered
+    await deployments.ensure_www(_PROJECT)  # didn't take (say, no certificate): not again within the hour
+    assert www_world["set_up"] == [["shop.io"]]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"served": True},
+        {"pointed": False},
+        {"active": None},
+        {"active": "p42hash.sites.biveit.app"},  # ours: no www
+        {"redis": {"deployment:42"}},  # a deployment or switch is on it (and brings www along itself)
+    ],
+)
+async def test_the_sweep_leaves_www_alone(www_world, changes):
+    www_world.update(changes)
+    await deployments.ensure_www(_PROJECT)
+    assert www_world["set_up"] == []
 
 
 async def test_each_domain_gets_its_certificate_then_a_server_block(host):

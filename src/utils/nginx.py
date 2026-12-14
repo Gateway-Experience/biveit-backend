@@ -25,6 +25,11 @@ async def ensure_site(site_path: str, site_text: str) -> None:
     await run_command(["sudo", "-n", "systemctl", "reload", "nginx"])
 
 
+async def read_site(site_path: str) -> str | None:
+    """The site file's content, or None when there's none."""
+    return await asyncio.to_thread(_read_text_or_none, site_path)
+
+
 async def remove_site(site_path: str) -> None:
     """Remove the site file and reload nginx. Idempotent: no file, nothing to do (no sudo either)."""
     if not await asyncio.to_thread(os.path.exists, site_path):

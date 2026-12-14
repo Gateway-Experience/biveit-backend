@@ -1,14 +1,16 @@
 # Intentions: what happens after a purchase is paid -- bring the project's site in line with what's been bought,
 # one "ensure" step at a time, each looking at what's already there and only doing what's missing (the domain terms
 # -- attached, servable, active -- are docs/launchflow.txt's "Domains"):
-#   1. a domain bought through us is registered at the registrar (to the user), its A record points at the server,
-#      and it's attached to the project
+#   1. a domain bought through us is registered at the registrar (to the user), its A record points at the server
+#      (and its www at it), and it's attached to the project
 #   2. the site has an active domain: only when it has none, the most recently attached one gets ONE automatic
 #      attempt to be set up and made active (deployments.activate_domain -- the site's first deployment, or a setup
 #      on the live commit). A user's own: right away, records ready or not (missing ones fail it at once). One we
 #      bought: once public DNS points it at us, for up to PURCHASED_DOMAIN_DNS_WAIT_SECONDS. A failed attempt is
 #      never retried from here: the user retries. And an active domain is never switched away from here, even if
 #      it stopped being servable: that's the user's call (or ours, for one we bought)
+#   3. the active domain's www. twin is served once its DNS points at us (deployments.ensure_www) -- for a www record
+#      that turns up after the site went live
 # A user's own domain needs no step of its own: it's attached when the user adds it (status.add_own_domain). A plan
 # with no domain at all just waits (the status asks for one).
 # Re-run on every payment webhook, every launch-status poll, and every LAUNCH_SWEEP_SECONDS for every project
@@ -63,6 +65,7 @@ async def fulfil(project_id: int) -> None:
         if access["domain_subscription"]:
             await _ensure_purchased_domain(project, access["domain_subscription"])
         await _ensure_active_domain(project)
+        await deployments.ensure_www(project)
     except Exception as error:
         log_error(error, f"launch fulfilment of project {project_id} failed", {"project_id": project_id})
     finally:
@@ -99,7 +102,8 @@ async def _ensure_purchased_domain(project: Project, subscription: dict) -> None
     at our server, and attached to the project. In order:
       1. already attached -> done (this is also what keeps later runs from calling the registrar at all)
       2. register it at the registrar, with the registrant from the checkout that bought it (recorded then)
-      3. its A record -> our server
+      3. its DNS: the A record -> our server, and www -> the domain (so www.<domain> works too, see deployments'
+         sites.py)
       4. attach it
     If it can't be registered (someone took it between checkout and payment, or the registry turned it down), the
     user gets their money back for the domain only: the subscription is ended right away, its payment refunded, and
@@ -130,7 +134,7 @@ async def _ensure_purchased_domain(project: Project, subscription: dict) -> None
             {"project_id": project["id"], "stage": "registration", "error": "unavailable", "is_rolled_back": False},
         )
         return
-    await _ensure_a_record(domain, domains.get_registrar(domain, sandbox))
+    await _ensure_dns_records(domain, domains.get_registrar(domain, sandbox))
     # Attached, not active: step 2 makes it the active one only if the site has none yet. One bought to add to a
     # live site waits for the user to switch to it.
     await deployments.attach_domain(project, domain, deployments.SiteDomainKind.PURCHASED)
@@ -164,12 +168,15 @@ async def _ensure_registered(
     )
 
 
-async def _ensure_a_record(domain: str, registrar: str) -> None:
-    """The domain's apex A record points at the server (its DNS is at `registrar`, where we registered it)."""
+async def _ensure_dns_records(domain: str, registrar: str) -> None:
+    """The domain's apex A record points at the server, and www is a CNAME to the domain (its DNS is at `registrar`,
+    where we registered it). One that's there already, whatever it says, is left alone."""
     records = await domains.list_records(domain, registrar)
     if not pydash.find(records, lambda record: record.get("type") == "A" and not record.get("host")):
         record = {"host": "", "type": "A", "answer": settings.server_public_ip, "ttl": 300}
         await domains.create_record(domain, record, registrar)
+    if deployments.to_www_domain(domain) and not pydash.find(records, {"host": "www"}):
+        await domains.create_record(domain, {"host": "www", "type": "CNAME", "answer": domain, "ttl": 300}, registrar)
 
 
 async def _ensure_active_domain(project: Project) -> None:
