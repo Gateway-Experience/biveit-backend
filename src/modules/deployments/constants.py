@@ -40,6 +40,10 @@ class SiteDomainKind(StrEnum):
 DOMAIN_PROOF_PREFIX = "_biveit-verify"
 DOMAIN_CHECK_NAMESERVERS = ["1.1.1.1", "8.8.8.8"]
 DOMAIN_CHECK_TIMEOUT_SECONDS = 4
+# The probe file (sites.reaches_server): a random token in the certbot webroot, written once per server
+# (docs/plans/deployments.md, "Server setup"), fetched through a domain to see whether its traffic lands here.
+SITE_PROBE_FILE = ".well-known/acme-challenge/biveit-probe"
+SITE_PROBE_TIMEOUT_SECONDS = 5
 
 # A user can't start another deployment of the same project within this long of the last one (abuse guard). The
 # platform's own deployments (the launch flow, admins) skip it.

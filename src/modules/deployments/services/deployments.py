@@ -138,16 +138,16 @@ async def activate_domain(project: Project, conversation_id: int, domain: str) -
 
 
 async def ensure_www(project: Project) -> None:
-    """Serve the active domain's www. twin (sites.py's WWW) once its DNS points at us -- for a www record the user
+    """Serve the active domain's www. twin (sites.py's WWW) once its traffic reaches us -- for a www record the user
     added after the site went live; one there already at a release is picked up by that release. Done under the
     deployment lock, so it can't write the nginx file over a switch or a deployment in flight (that one includes www
     by itself anyway: it's simply skipped). A www that can't get its certificate is tried again at most once per
     _WWW_ATTEMPT_SECONDS: Let's Encrypt limits failed attempts, and the launch sweep comes by every few minutes.
-    Cheap when there's nothing to do: a file read, and a DNS lookup while www isn't served. [I/O]"""
+    Cheap when there's nothing to do: a file read, and a small http probe while www isn't served. [I/O]"""
     domain = await sites.get_active_domain(project)
     if domain is None or sites.to_www_domain(domain) is None or await sites.is_www_served(project, domain):
         return
-    if not await sites.is_pointed_at_server(sites.to_www_domain(domain)):
+    if not await sites.reaches_server(sites.to_www_domain(domain)):
         return
     if not await redis.set_if_absent(f"deployment:www-attempt:{project['id']}", _WWW_ATTEMPT_SECONDS):
         return
