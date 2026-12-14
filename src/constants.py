@@ -380,6 +380,19 @@ class DomainEvent(StrEnum):
     FAILED = "domain.failed"  # couldn't be registered after all; its subscription cancelled and refunded
 
 
+class ImpersonationEvent(StrEnum):
+    """events.type of an admin signing in as someone else (services/users/impersonation) -- the audit trail.
+    subject = the admin, direct object = the user they're viewing as."""
+
+    STARTED = "impersonation.started"
+    STOPPED = "impersonation.stopped"
+
+
+# How long an admin's "view as this user" session lasts. Short on purpose: it's for a debugging session, and once
+# it runs out the admin is simply signed out (log in again to get their own session back).
+IMPERSONATION_EXPIRY_SECONDS = 60 * 60
+
+
 class AnalyticsEvent(StrEnum):
     """The product analytics events the backend sends (utils/analytics): the milestones only the backend knows
     for sure -- a closed browser tab can't drop them from a funnel. The FE sends the rest (intent, UI choices,

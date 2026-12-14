@@ -10,6 +10,10 @@
 #     or, failing that, the httpOnly session cookie (set by every login -- see set_access_cookie). The
 #     JWT `sub` carries the user's id, and the dependency RELOADS the user record -- the token is proof
 #     of identity, the db row is the source of truth for everything else.
+#     A token can also carry an `act` claim (RFC 8693's "actor"): the id of an ADMIN viewing the app as that user
+#     (the admin dashboard's "view as", services/users/impersonation). Such a session resolves to the TARGET user's
+#     record with `impersonated_by` added, so every route knows it's an admin behind the wheel -- check it with
+#     is_impersonating(user). The admin is re-checked on every request: demote them and the session stops working.
 #   - SUPER-USER auth: a single shared secret (settings.admin_token) sent as the bearer credential.
 #     Not a person, so there's no record to return.
 #
@@ -21,14 +25,16 @@
 import hmac
 import warnings
 from datetime import timedelta
+from typing import Any
 
 import jwt
+import pydash
 from fastapi import Depends, HTTPException, Response
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from jwt.warnings import InsecureKeyLengthWarning
 
 from src.config import settings
-from src.constants import ACCESS_TOKEN_COOKIE, SIGNED_IN_COOKIE, UserRole
+from src.constants import ACCESS_TOKEN_COOKIE, IMPERSONATION_EXPIRY_SECONDS, SIGNED_IN_COOKIE, UserRole
 from src.dto.users import User
 from src.repositories import users
 from src.utils.common import utc_now
@@ -49,46 +55,73 @@ _session_cookie = APIKeyCookie(name=ACCESS_TOKEN_COOKIE, auto_error=False)
 _FORBIDDEN = HTTPException(status_code=403, detail="FORBIDDEN")
 
 
-def mint_access_token(user_id: int, username: str | None, user_type: str) -> str:
-    """Issue an HS256 access token for a user (the LOGIN side, symmetric with _decode_subject). `sub`
+def mint_access_token(user_id: int, username: str | None, user_type: str, *, impersonated_by: int | None = None) -> str:
+    """Issue an HS256 access token for a user (the LOGIN side, symmetric with _decode_session). `sub`
     is the user's id (stringified -- JWT wants a string sub). `username` and `user_type` ride along as convenience claims (e.g. for FE display
     without a round-trip) -- but they're NOT authoritative: get_current_user reloads the user record,
     which stays the source of truth for authz. Expires after settings.jwt_expiry_seconds. Raises if no
-    jwt_secret is configured -- you can't mint what you can't later verify (fail closed at both ends)."""
+    jwt_secret is configured -- you can't mint what you can't later verify (fail closed at both ends).
+    `impersonated_by`: the admin's id, for an admin's "view as" session -- goes in as the `act` claim, and the token
+    lives only IMPERSONATION_EXPIRY_SECONDS."""
     if not settings.jwt_secret:
         raise RuntimeError("jwt_secret not configured; cannot mint access tokens")
     now = utc_now()
+    expiry_seconds = IMPERSONATION_EXPIRY_SECONDS if impersonated_by is not None else settings.jwt_expiry_seconds
     payload = {
         "sub": str(user_id),
         "username": username,
         "userType": user_type,
         "iat": now,
-        "exp": now + timedelta(seconds=settings.jwt_expiry_seconds),
+        "exp": now + timedelta(seconds=expiry_seconds),
+        **({"act": {"sub": str(impersonated_by)}} if impersonated_by is not None else {}),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
-def _decode_subject(token: str) -> int | None:
-    """[Pure] Verify the HS256 token and return its subject (the user's id), or None on any JWT problem
-    (bad signature, expired, malformed, missing or non-numeric sub). Fail closed: no configured secret
-    -> no token is ever valid. jwt.decode enforces exp by default."""
+def _to_user_id(subject: Any) -> int | None:
+    """[Pure] A JWT `sub` (a stringified id) -> the id, or None when it isn't one."""
+    return int(subject) if isinstance(subject, str) and subject.isdigit() else None
+
+
+def _decode_session(token: str) -> tuple[int, int | None] | None:
+    """[Pure] Verify the HS256 token and return (user id, impersonating admin's id or None), or None on any JWT
+    problem (bad signature, expired, malformed, missing or non-numeric sub, a malformed `act`). Fail closed: no
+    configured secret -> no token is ever valid. jwt.decode enforces exp by default."""
     if not settings.jwt_secret:
         return None
     try:
-        subject = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"]).get("sub")
+        claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
     except jwt.InvalidTokenError:
         return None
-    return int(subject) if isinstance(subject, str) and subject.isdigit() else None
+    user_id = _to_user_id(claims.get("sub"))
+    actor_id = _to_user_id(pydash.get(claims, "act.sub")) if "act" in claims else None
+    if user_id is None or ("act" in claims and actor_id is None):
+        return None
+    return user_id, actor_id
 
 
 async def _resolve_user(creds: HTTPAuthorizationCredentials | None, cookie_token: str | None) -> User | None:
     """The shared lookup behind both user dependencies: credentials -> the live user record, or None if
     anything at all is wrong (no token, bad token, unknown or deleted user). An explicit Bearer header
     wins over the cookie. Having ONE resolver is what keeps the strict and lenient flavours from
-    drifting apart."""
+    drifting apart. An impersonation token also needs its admin to still be an admin; the record then comes
+    back with `impersonated_by` on it."""
     token = creds.credentials if creds is not None else cookie_token
-    user_id = _decode_subject(token) if token else None
-    return await users.get(user_id) if user_id is not None else None
+    session = _decode_session(token) if token else None
+    if session is None:
+        return None
+    user_id, admin_id = session
+    user = await users.get(user_id)
+    if user is None or admin_id is None:
+        return user
+    admin = await users.get(admin_id)
+    return {**user, "impersonated_by": admin_id} if admin and admin.get("role") == UserRole.ADMIN else None
+
+
+def is_impersonating(user: User) -> bool:
+    """[Pure] Whether this session is an admin viewing the app as `user`, rather than the user themselves. The hook
+    for anything that should behave differently then (blocking payments, keeping analytics clean, ...)."""
+    return user.get("impersonated_by") is not None
 
 
 async def get_current_user(

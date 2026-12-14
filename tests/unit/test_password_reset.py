@@ -148,7 +148,7 @@ async def test_an_access_token_is_not_a_reset_token(monkeypatch):
 
 def test_a_reset_token_is_not_an_access_token():
     reset_token = password_reset.mint_reset_token(7, _OLD_HASH)
-    assert auth._decode_subject(reset_token) is None
+    assert auth._decode_session(reset_token) is None
 
 
 async def test_a_token_signed_with_the_plain_jwt_secret_is_rejected(monkeypatch):

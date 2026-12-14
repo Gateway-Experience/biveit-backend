@@ -3,6 +3,8 @@
 #   GET  /auth/google/callback  (public) Google sends the browser back here; we sign them in and
 #                                         bounce to the FE with the session cookie set
 #   POST /auth/logout           (public) clears the session cookie
+#   POST /auth/impersonation/stop  an admin "viewing as" a user goes back to their own session (the other end of
+#                                  POST /admin/users/{id}/impersonate). Returns the admin. 409 NOT_IMPERSONATING
 #
 # Why a redirect flow: the old endpoints took a Google profile the FE decoded WITHOUT verifying, so
 # anyone could log in as any email. Here the BE swaps the code for tokens itself (with the client
@@ -21,7 +23,7 @@ from urllib.parse import urlencode
 
 import pydash
 from authlib.integrations.starlette_client import OAuthError
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
@@ -29,7 +31,7 @@ from src.config import settings
 from src.constants import GoogleLoginError, UserLanguage, UserType
 from src.dto.users import SignupSource, User
 from src.services import users as user_service
-from src.utils.auth import clear_access_cookie, get_current_user_optional, set_access_cookie
+from src.utils.auth import clear_access_cookie, get_current_user, get_current_user_optional, set_access_cookie
 from src.utils.logging import log_http_error
 from src.utils.oauth import oauth
 
@@ -159,3 +161,22 @@ async def logout(response: Response) -> dict:
     ends the browser's session, it doesn't revoke the token."""
     clear_access_cookie(response)
     return {"ok": True}
+
+
+@router.post("/auth/impersonation/stop")
+async def stop_impersonation(request: Request, response: Response, user: User = Depends(get_current_user)) -> User:
+    """Back to the admin's own session from a "view as" one (services/users/impersonation). No admin gate: the
+    caller is the viewed-as user, and the session's token is what names the admin."""
+    try:
+        session = await user_service.stop_impersonation(user)
+    except user_service.NotImpersonating as error:
+        raise HTTPException(status_code=409, detail="NOT_IMPERSONATING") from error
+    except user_service.UserNotFound as error:
+        # The admin's account went meanwhile: nobody to go back to, so just end the session.
+        clear_access_cookie(response)
+        raise HTTPException(status_code=401, detail="UNAUTHORIZED") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+    set_access_cookie(response, session["token"])
+    return session["user"]
