@@ -26,6 +26,9 @@ from src.modules.payments.constants import WEBHOOK_TOLERANCE_SECONDS, Provider, 
 from src.utils import http
 
 _API_URLS = {Provider.POLAR: "https://api.polar.sh/v1", Provider.POLAR_SANDBOX: "https://sandbox-api.polar.sh/v1"}
+# Pinned API version, sent as the Polar-Version header. Unversioned requests float to Polar's latest (2027-01 from
+# 2027-01-11), so upgrading is a deliberate bump here after checking their changelog against the calls above.
+_API_VERSION = "2026-10"
 # Each org's customer portal: customers sign in with the email they paid with (Polar emails a code) and manage their
 # subscriptions, invoices and payment method there. Our org slugs: "biveit" live, "biveit-sandbox" in the sandbox.
 _PORTAL_URLS = {
@@ -203,7 +206,7 @@ async def _call_api(provider: Provider, method: str, path: str, body: dict | Non
         method,
         f"{_API_URLS[provider]}/{path}",
         json=body,
-        headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+        headers={"Accept": "application/json", "Authorization": f"Bearer {token}", "Polar-Version": _API_VERSION},
     )
     if not 200 <= status < 300:
         raise ProviderError(f"{provider} {method} {path}: {status} {pydash.get(response, 'detail')}", status)
