@@ -79,6 +79,12 @@ async def ensure_site_container(project: Project, image_tag: str, commit: str, s
         raise SiteUnhealthy(f"project {project['id']}'s site didn't answer: {error}") from error
 
 
+async def remove_site_container(project_id: int) -> None:
+    """Take the site's container away (its volume stays), so nothing counts as live. No container: nothing to do."""
+    if await get_live_release(project_id):
+        await run_command(["docker", "rm", "--force", _get_container_name(project_id)])
+
+
 def _to_run_argv(project: Project, image_tag: str, commit: str, env_names: list[str]) -> list[str]:
     """[Pure-ish] The `docker run` starting the site's container (see the top of this file)."""
     project_id = project["id"]

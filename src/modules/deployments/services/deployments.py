@@ -341,7 +341,8 @@ async def _release_or_roll_back(
 ) -> None:
     """Roll `commit` out (with retries) on `new_domain` if given -- active once it's up, and checked first
     (sites.check_domain_ready: no records, no tries) -- else on the active domain; if it never comes up, roll
-    `previous_commit` back out on the active domain (with retries too). Every outcome lands in the log, errors in
+    `previous_commit` back out on the active domain (with retries too) -- or, with none, take the failed one down.
+    Every outcome lands in the log, errors in
     the error log too -- this is where they stop."""
     active_domain = await sites.get_active_domain(project)
     try:
@@ -363,6 +364,11 @@ async def _release_or_roll_back(
         )
     if not previous_commit or previous_commit == commit:
         await _record(DeploymentEvent.FAILED, project, run_id, commit, _to_failure_value(failure))
+        # Intentions: a first release that never came up leaves nothing live. Its container would otherwise keep
+        # crash-looping under a commit label, and activate_domain would take it for a live site and only switch
+        # it to the domain (no build) -- so retrying could never pick up a fix. With it gone, a retry deploys.
+        if not previous_commit:
+            await containers.remove_site_container(project["id"])
         return
     try:
         await _ensure_release_retrying(project, conversation_id, run_id, previous_commit, active_domain)

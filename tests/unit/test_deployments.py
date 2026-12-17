@@ -46,7 +46,7 @@ def log(monkeypatch):
     ensure_release calls fail (-1 = all)."""
     state = {
         "events": [], "released": [], "fail": {}, "lock_held": False, "active": "old.com", "on": [], "redis": {},
-        "not_ready": set(), "error": RuntimeError, "operations": {},
+        "not_ready": set(), "error": RuntimeError, "operations": {}, "removed": 0,
     }  # fmt: skip
 
     async def insert(event):
@@ -109,6 +109,9 @@ def log(monkeypatch):
     async def get_operation_events(operation_id):
         return state["operations"].get(operation_id, [])
 
+    async def remove_site_container(project_id):
+        state["removed"] += 1
+
     async def no_sleep(seconds):
         pass
 
@@ -128,6 +131,7 @@ def log(monkeypatch):
     monkeypatch.setattr(deployment_service.sites, "check_domain_ready", check_domain_ready)
     monkeypatch.setattr(deployment_service.redis, "flag_exists", flag_exists)
     monkeypatch.setattr(deployment_service, "ensure_release", ensure_release)
+    monkeypatch.setattr(deployment_service.containers, "remove_site_container", remove_site_container)
     monkeypatch.setattr(deployment_service.asyncio, "sleep", no_sleep)
     monkeypatch.setattr(deployment_service.images, "prune_images", nothing)
     monkeypatch.setattr(deployment_service.redis, "delete", delete)
@@ -170,6 +174,14 @@ async def test_a_first_deployment_that_fails_has_nothing_to_roll_back_to(log):
     await deployment_service._roll_out(_PROJECT, 9, "run1", "new", None, None)
     assert log["released"] == ["new"] * DEPLOYMENT_ATTEMPTS
     assert _types(log)[-1] == (DeploymentEvent.FAILED, "new")
+    # Nothing's live then: its container goes, so a retry deploys instead of switching a broken site's domain.
+    assert log["removed"] == 1
+
+
+async def test_a_failed_redeploy_of_the_live_commit_leaves_its_container(log):
+    log["fail"] = {"live1": -1}
+    await deployment_service._roll_out(_PROJECT, 9, "run1", "live1", "live1", None)
+    assert _types(log)[-1] == (DeploymentEvent.FAILED, "live1") and log["removed"] == 0
 
 
 async def test_a_failed_rollback_is_logged_as_failed_and_the_lock_still_goes(log):
@@ -309,7 +321,7 @@ def deploy_world(monkeypatch, log):
         return "c0ffee"
 
     async def get_live_release(project_id):
-        return {"commit": "old", "deployed_at": "then", "running": True}
+        return log.get("live", {"commit": "old", "deployed_at": "then", "running": True})
 
     monkeypatch.setattr(deployment_service.devenv, "has_app", lambda project, conversation_id: True)
     monkeypatch.setattr(deployment_service.devenv, "ensure_workspace", nothing)
@@ -332,6 +344,14 @@ async def test_deploy_pins_a_commit_and_hands_the_rest_to_the_background(deploy_
     assert log["events"][0]["value"] == {"previous_commit": "old", "domain": None}
     with pytest.raises(deployments.DeploymentInProgress):
         await deployments.deploy(_PROJECT, 9)
+
+
+async def test_setting_a_domain_up_with_nothing_live_is_a_full_deployment_on_it(deploy_world, log):
+    # E.g. "Try again" after a first release that never came up (its container was taken down): a build, not a switch.
+    log["live"] = None
+    assert await deployments.activate_domain(_PROJECT, 9, "shop.com") is None
+    assert _types(log) == [(DeploymentEvent.STARTED, "c0ffee")]
+    assert log["events"][0]["value"] == {"previous_commit": None, "domain": "shop.com"}
 
 
 async def test_deploy_lets_go_of_the_lock_when_it_cant_even_start(deploy_world, log):
