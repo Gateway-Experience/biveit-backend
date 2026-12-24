@@ -194,7 +194,7 @@ async def register(body: RegisterRequest, request: Request, response: Response) 
     try:
         signup_source = body.signup_source.model_dump() if body.signup_source else None
         result = await user_service.register(
-            body.username, body.password, _with_names(body), signup_source, body.language
+            body.username, body.password, _with_names(body), signup_source, body.language, body.terms_version
         )
     except user_service.DuplicateUser as error:
         raise HTTPException(status_code=400, detail="DUPLICATE_USERNAME") from error
@@ -249,7 +249,7 @@ async def promote(
     try:
         signup_source = body.signup_source.model_dump() if body.signup_source else None
         result = await user_service.promote_guest(
-            user, body.username, body.password, _with_names(body), signup_source, body.language
+            user, body.username, body.password, _with_names(body), signup_source, body.language, body.terms_version
         )
     except user_service.NotAGuest as error:
         raise HTTPException(status_code=409, detail="NOT_A_GUEST") from error

@@ -13,6 +13,7 @@
 #                                       checked in one go (full domains, or bare names across our TLDs). 502 REGISTRAR_ERROR,
 #                                       503 REGISTRAR_BUSY (rate-limited: try again in a minute)
 #   POST /agent/launch/domain-discount  {discount (how it works), this_site ({eligible}: would it get it now)}
+#                                       While purchases are closed, all three leave the prices out and add a `note`.
 #                                       Read-only, all three: the agent can tell the user about plans and domains,
 #                                       never buy anything (that's the user's, in the Deploy tab).
 #   /agent/model/{path}      the model API, with OUR key (services/agent/model_proxy): an agent's Claude Code
@@ -128,8 +129,8 @@ async def post_launch_domains(
         owner = await users_repo.get(project["user_id"])
         sandbox = payments.is_sandbox(owner or {})
         if body.names:
-            return {"domains": await offers.check_offers(body.names, sandbox)}
-        return {"domains": await offers.search_offers(project, body.query, sandbox)}
+            return await status.to_agent_domains(await offers.check_offers(body.names, sandbox))
+        return await status.to_agent_domains(await offers.search_offers(project, body.query, sandbox))
     except agent_service.ConversationNotFound as error:
         raise HTTPException(status_code=404, detail="CONVERSATION_NOT_FOUND") from error
     except domains.InvalidDomainQuery:

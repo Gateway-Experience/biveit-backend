@@ -1,6 +1,6 @@
 # Intentions: what a user may do with a project, derived from what's been bought for it -- never stored. The rules
 # (docs/plans/launch-flow.md):
-#   can_download  anything was ever paid for the project (a plan, or the one-time purchase), even if it's over
+#   can_download  anything was ever paid for the project (the design, or a plan), even if it's over
 #   can_edit      a plan is running or in its grace period, or a one-time purchase is less than its edit_days old
 #   can_host      a plan is running, or in its grace period (is_in_grace: ended less than GRACE_DAYS ago)
 #   has_had_plan  a plan was ever paid for (running or not) -- what a domain purchase needs
@@ -18,7 +18,6 @@ from src.modules.payments.constants import (
     GRACE_STATUSES,
     PLANS,
     RUNNING_STATUSES,
-    Plan,
     Product,
     SubscriptionStatus,
     TargetType,
@@ -46,7 +45,7 @@ def to_access(subscriptions: list[dict], now: datetime) -> dict:
     one_time = pydash.last(paid_one_times)
     # An admin-set one-time purchase says how long it gives edits (ends_at); a bought one, edit_days from paying.
     edit_until = (
-        (one_time.get("ends_at") or one_time["created_at"] + timedelta(days=PLANS[Plan.ONE_TIME]["edit_days"]))
+        (one_time.get("ends_at") or one_time["created_at"] + timedelta(days=PLANS[one_time["plan"]]["edit_days"]))
         if one_time
         else None
     )

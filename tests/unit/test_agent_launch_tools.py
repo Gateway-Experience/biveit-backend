@@ -43,7 +43,12 @@ def client(monkeypatch) -> TestClient:
 
     monkeypatch.setattr(ai_conversations_repo, "get", get_conversation)
     monkeypatch.setattr(projects_repo, "find", find_projects)
+
+    async def are_purchases_open():
+        return True
+
     monkeypatch.setattr(launch_access, "get_launch_access", get_access)
+    monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
     return TestClient(create_listener_app())
 
 
@@ -64,7 +69,7 @@ def test_plans_come_with_what_the_project_has(client):
 
     assert response.status_code == 200
     body = response.json()
-    assert {plan["key"] for plan in body["plans_on_sale"]} == {"monthly", "yearly", "one_time"}
+    assert {plan["key"] for plan in body["plans_on_sale"]} == {"ai_design", "specialist", "monthly", "yearly"}
     assert body["this_site"]["plan"]["plan"] == "yearly"
     assert body["this_site"]["one_time"] is None
     assert body["this_site"]["access"]["can_host"] is True
@@ -93,8 +98,22 @@ def test_domains_are_searched_for_the_project_with_our_price(client, monkeypatch
     assert searched == [("bikes", False)]
     # Sellable first, priced at our price point ($9 renewal -> $10/yr), taken ones unpriced.
     assert response.json()["domains"] == [
-        {"domain": "bikes.shop", "available": True, "price_per_year": 10, "discountable": True, "sold": True},
-        {"domain": "bikes.com", "available": False, "price_per_year": None, "discountable": False, "sold": False},
+        {
+            "domain": "bikes.shop",
+            "available": True,
+            "price_per_year": 10,
+            "prices": {"usd": 10, "vnd": 269000},
+            "discountable": True,
+            "sold": True,
+        },
+        {
+            "domain": "bikes.com",
+            "available": False,
+            "price_per_year": None,
+            "prices": None,
+            "discountable": False,
+            "sold": False,
+        },
     ]
 
 
@@ -143,7 +162,11 @@ def test_the_domain_discount_says_whether_the_project_gets_it(client, monkeypatc
     body = response.json()
     assert body["this_site"] == {"eligible": eligible}
     assert body["discount"]["terms"] == "first_year_free"
-    assert body["discount"]["discountable_prices_per_year"] == [10, 15, 20]
+    assert body["discount"]["discountable_prices_per_year"] == [
+        {"usd": 10, "vnd": 269000},
+        {"usd": 15, "vnd": 399000},
+        {"usd": 20, "vnd": 530000},
+    ]
     assert body["discount"]["rule"]
 
 
@@ -183,3 +206,29 @@ def test_the_agent_checks_a_list_of_names_in_one_go(client, monkeypatch):
     assert response.json()["domains"][0]["domain"] == "bikes.io"
     too_many = client.post("/api/agent/launch/domains", json={"names": ["x"] * 21}, headers=_session())
     assert too_many.status_code == 422
+
+
+def test_no_prices_reach_the_agent_while_purchases_are_closed(client, monkeypatch):
+    async def are_purchases_open():
+        return False
+
+    async def fake_search(query, sandbox):
+        return {
+            "exact": [],
+            "suggestions": [{"domain": "bikes.shop", "available": True, "price_usd": 4, "renewal_price_usd": 9, "min_years": 1}],
+        }  # fmt: skip
+
+    async def get_user(user_id):
+        return {"id": user_id, "role": "user", "meta": {}}
+
+    monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
+    monkeypatch.setattr(domains, "search_domains", fake_search)
+    monkeypatch.setattr(users_repo, "get", get_user)
+
+    plans = client.post("/api/agent/launch/plans", headers=_session()).json()
+    assert plans["plans_on_sale"] == [] and plans["note"]
+    assert plans["this_site"]["plan"]["plan"] == "yearly"  # what they have is still theirs to ask about
+    found = client.post("/api/agent/launch/domains", json={"query": "bikes"}, headers=_session()).json()
+    assert found["domains"] == [{"domain": "bikes.shop", "available": True, "discountable": True, "sold": True}]
+    assert found["note"]
+    assert set(client.post("/api/agent/launch/domain-discount", headers=_session()).json()) == {"note"}

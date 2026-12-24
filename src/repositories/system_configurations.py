@@ -1,6 +1,7 @@
 # Intentions: data access for `system_configurations` -- runtime, operator-tunable settings (name ->
-# value) that change behaviour without a redeploy. Read-mostly; writes happen out-of-band (a console,
-# a script), not through the app's own endpoints. Schema: migrations/0002_system_configurations.sql.
+# value) that change behaviour without a redeploy. Read-mostly; writes mostly happen out-of-band (a console,
+# a script) -- the feature flags are the ones the app writes itself (services/features).
+# Schema: migrations/0002_system_configurations.sql.
 #
 # TWO INDEPENDENT GATES on a row, which are easy to conflate:
 #   - `status` (ENABLED/DISABLED) -- whether the value is IN EFFECT. A disabled row is treated as
@@ -66,6 +67,27 @@ async def insert(name: str, value: Any, *, is_private: bool = True, meta: dict |
     because whoever added it didn't think about visibility -- opt in to public explicitly."""
     row = await postgres.fetchrow(_INSERT, {"name": name, "value": value, "is_private": is_private, "meta": meta or {}})
     assert row is not None  # RETURNING on a successful INSERT always yields the row
+    return row
+
+
+_UPSERT = f"""
+    INSERT INTO system_configurations (name, value, is_private, meta)
+    VALUES ($name, $value, $is_private, $meta)
+    ON CONFLICT (name) DO UPDATE
+    SET value = EXCLUDED.value, is_private = EXCLUDED.is_private, meta = system_configurations.meta || EXCLUDED.meta,
+        status = $status, deleted = false, updated_at = now()
+    RETURNING {_COLUMNS}
+"""
+
+
+async def upsert(name: str, value: Any, *, is_private: bool, meta: dict) -> dict:
+    """Set a setting and put it in effect, whether or not it has a row yet (a disabled or deleted one comes back).
+    `meta` is merged into what's there."""
+    row = await postgres.fetchrow(
+        _UPSERT,
+        {"name": name, "value": value, "is_private": is_private, "meta": meta, "status": ConfigStatus.ENABLED},
+    )
+    assert row is not None  # RETURNING on an upsert always yields the row
     return row
 
 

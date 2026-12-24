@@ -12,10 +12,12 @@
 # Callers import THIS package (`from src.modules import payments`), not the files.
 
 from src.modules.payments.constants import (
+    ARE_PRICES_CHARGED,
     DOMAIN_DISCOUNT_TERMS,
     DOMAIN_PRICE_POINTS,
     PLANS,
     Billing,
+    Currency,
     Plan,
     Product,
     Provider,
@@ -26,7 +28,7 @@ from src.modules.payments.constants import (
 from src.modules.payments.repositories.subscriptions import find as find_subscriptions
 from src.modules.payments.repositories.subscriptions import find_by_targets as find_subscriptions_by_targets
 from src.modules.payments.services.access import get_project_access, is_in_grace, is_running, to_access
-from src.modules.payments.services.catalog import describe_product, get_plans, to_domain_offer
+from src.modules.payments.services.catalog import describe_product, get_domain_prices, get_plans, to_domain_offer
 from src.modules.payments.services.checkouts import (
     change_plan,
     create_domain_checkout,
@@ -45,6 +47,7 @@ from src.modules.payments.services.subscriptions import (
     PlanNotEditable,
     create_admin_plan,
     delete_project_plan,
+    find_payments,
     get_project_plan,
     refund_latest_payment,
     revoke_subscription,
@@ -53,10 +56,12 @@ from src.modules.payments.services.subscriptions import (
 from src.modules.payments.services.webhooks import InvalidSignature, handle_webhook
 
 __all__ = [
+    "ARE_PRICES_CHARGED",
     "DOMAIN_DISCOUNT_TERMS",
     "DOMAIN_PRICE_POINTS",
     "PLANS",
     "Billing",
+    "Currency",
     "InvalidPlanPeriod",
     "InvalidSignature",
     "NoPlan",
@@ -76,9 +81,11 @@ __all__ = [
     "create_plan_checkout",
     "delete_project_plan",
     "describe_product",
+    "find_payments",
     "find_subscriptions",
     "find_subscriptions_by_targets",
     "get_billing_portal_url",
+    "get_domain_prices",
     "get_payment_provider",
     "get_plans",
     "get_project_access",

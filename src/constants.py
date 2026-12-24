@@ -133,6 +133,8 @@ class GoogleLoginError(StrEnum):
     ACCESS_DENIED = "ACCESS_DENIED"  # the user cancelled on Google's consent screen
     INVALID_STATE = "INVALID_STATE"  # state missing/mismatched -- stale tab, replay, or forgery
     EMAIL_NOT_VERIFIED = "EMAIL_NOT_VERIFIED"
+    # A new account without the Terms agreed to: started from /login, so sent to /register (which asks) instead.
+    TERMS_NOT_ACCEPTED = "TERMS_NOT_ACCEPTED"
     EMAIL_TAKEN = "EMAIL_TAKEN"  # a new Google account's email is already registered (no merging)
     GOOGLE_AUTH_FAILED = "GOOGLE_AUTH_FAILED"  # any other OAuth failure (code exchange, id token check)
     INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -167,6 +169,14 @@ class ConfigName(StrEnum):
     # "Can't pay by card?" panel), as {whatsapp, zalo, email}. A missing/null one isn't shown; no row at all means
     # the FE falls back to its support email.
     PAYMENT_CONTACTS = "PAYMENT_CONTACTS"
+    # PUBLIC feature flags, true / false, switched on the admin Features page. Defaults: services/features.FEATURES.
+    FEATURE_SHOW_PRICES = "FEATURE_SHOW_PRICES"
+    # One per UI language, named FEATURE_LANGUAGE_<code>: the app and the landing page build the name from the code.
+    # English and Vietnamese have none on purpose: they can't be turned off.
+    FEATURE_LANGUAGE_KO = "FEATURE_LANGUAGE_KO"
+    FEATURE_LANGUAGE_ZH = "FEATURE_LANGUAGE_ZH"
+    FEATURE_LANGUAGE_JA = "FEATURE_LANGUAGE_JA"
+    FEATURE_LANGUAGE_RU = "FEATURE_LANGUAGE_RU"
 
 
 # --- The agent's runners: the Claude Agent SDK runtime (services/agent + the biveit-session-runner repo) ---

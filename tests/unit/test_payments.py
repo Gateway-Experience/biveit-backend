@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from scripts import create_polar_products
 from src.app import create_app
 from src.config import settings
 from src.modules import payments
@@ -367,7 +368,7 @@ _PROJECT = {"id": 42}
 
 
 async def test_a_paid_yearly_plan_becomes_our_subscription_row_pointing_at_its_checkout(stores):
-    checkout = await payments.create_plan_checkout(_USER, _PROJECT, payments.Plan.YEARLY)
+    checkout = await payments.create_plan_checkout(_USER, _PROJECT, payments.Plan.YEARLY, "2026-12-19")
     assert checkout["url"] == "https://polar.test/checkout"
     # The checkout is recorded first, with what it's for and where; our ids ride along in Polar's metadata.
     assert stores["events"][0]["type"] == "payment.checkout_created"
@@ -388,6 +389,7 @@ async def test_a_paid_yearly_plan_becomes_our_subscription_row_pointing_at_its_c
     assert row["renews_at"] == datetime(2027, 10, 28, 12, tzinfo=UTC)
     assert row["custom_data"] == {
         "checkout_id": str(checkout["checkout_id"]), "product": "plan", "plan": "yearly", "user_id": 7,
+        "regular_price": 499, "terms_version": "2026-12-19",
         "project_id": 42, "origin": "https://app.test",
     }  # fmt: skip
     assert await payments.get_recorded_checkout(row["custom_data"]["checkout_id"]) == recorded
@@ -395,6 +397,30 @@ async def test_a_paid_yearly_plan_becomes_our_subscription_row_pointing_at_its_c
     # Its first payment's order just refreshes the same row -- not a purchase of its own.
     assert (await _deliver(order_paid))["id"] == row["id"]
     assert len(stores["subscriptions"]) == 1
+
+
+async def test_the_design_is_paid_once_and_gives_the_code(stores, monkeypatch):
+    monkeypatch.setitem(payments.constants.PRODUCT_IDS[_SANDBOX], "design-ai", _ONE_TIME_ID)
+    monkeypatch.setitem(payments.constants.PRODUCT_IDS[_SANDBOX], "one-time", "prod-old")
+    await payments.create_plan_checkout(_USER, _PROJECT, payments.Plan.AI_DESIGN)
+    [checkout] = stores["checkouts"]
+    design = await _deliver(_pay(stores, checkout)[0])
+    assert (design["product"], design["plan"], design["billing"]) == ("one_time", "ai_design", "lifetime")
+    access = payments.to_access(list(stores["subscriptions"].values()), _NOW)
+    assert access["can_download"] and access["can_edit"] and not access["can_host"]
+
+
+def test_every_product_is_sent_to_polar_in_usd_only_before_tax():
+    specs = {spec["metadata"]["biveit_key"]: spec for spec in create_polar_products.to_product_specs()}
+    assert set(specs) == {
+        "design-ai", "design-specialist", "plan-monthly", "plan-yearly",
+        "domain-10", "domain-15", "domain-20", "domain-30", "domain-40",
+    }  # fmt: skip
+    assert [(p["price_currency"], p["price_amount"]) for p in specs["design-ai"]["prices"]] == [("usd", 14900)]
+    assert all(len(spec["prices"]) == 1 for spec in specs.values())
+    assert all(price["tax_behavior"] == "exclusive" for spec in specs.values() for price in spec["prices"])
+    assert create_polar_products.has_right_prices({"prices": specs["design-ai"]["prices"]}, specs["design-ai"])
+    assert not create_polar_products.has_right_prices({"prices": specs["plan-monthly"]["prices"]}, specs["design-ai"])
 
 
 async def test_a_discounted_domain_is_a_years_trial_and_the_one_time_purchase_a_lifetime_row(stores):

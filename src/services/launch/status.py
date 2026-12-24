@@ -29,6 +29,19 @@ _DOMAIN_DISCOUNT_RULE = (
     "(then the normal yearly price). Once per project: a domain that failed to register with the registrar doesn't use it up."
 )
 
+# What the agent is told instead of the plans while purchases are closed.
+_PURCHASES_CLOSED_NOTE = (
+    "Nothing can be bought right now: launching is coming soon. Don't quote any price, for plans or domains -- if "
+    "asked, say pricing is on the Pricing page once it's announced. Building and changing the site carries on as usual."
+)
+
+# How the agent should read the prices it gets.
+_PRICES_NOTE = (
+    "Prices are before tax: vnd for a user in Vietnam, usd for everyone else -- quote only theirs. The design (ai_design "
+    "or specialist) is paid once, when the user is happy with the site, and includes the code. A monthly or yearly plan "
+    "is paid on top of it, only to have us host the site."
+)
+
 # The stages where fulfilment still has something to do -- reading the status then runs it.
 _PENDING_STAGES = {"registering_domain", "waiting_dns"}
 
@@ -37,10 +50,11 @@ async def get_launch_status(project: Project, user: User) -> dict:
     """The project's launch, everything the FE needs:
     stage            to_stage's
     plans            what can be bought (payments.get_plans)
+    purchases_open   whether any of it can be bought right now (checkouts.are_purchases_open)
     access           {can_download, can_edit, can_host, has_had_plan, edit_until}
-    plan             the running plan {plan, status, renews_at, ends_at} | None (none in a grace period: the plan's
-                     over, hosting just hasn't stopped yet)
-    one_time         the one-time purchase {paid_at} | None
+    plan             the running plan {plan, status, currency, renews_at, ends_at} | None (none in a grace period: the
+                     plan's over, hosting just hasn't stopped yet)
+    one_time         the design, once paid for {plan (ai_design | specialist), paid_at} | None
     domain_subscription  the running domain {domain, status, renews_at, trial_ends_at} | None
     domain           the active domain {domain, kind, activated_at, servable, check (a user's own:
                      check_external_domain)} | None
@@ -72,6 +86,7 @@ async def get_launch_status(project: Project, user: User) -> dict:
     )
     status = {
         "plans": payments.get_plans(),
+        "purchases_open": await checkouts.are_purchases_open(),
         **_to_purchases(access),
         "domain": {**pydash.pick(active_domain, "domain", "kind", "activated_at", "servable"), "check": dns_check}
         if active_domain
@@ -102,10 +117,16 @@ def _to_purchases(access: dict) -> dict:
     (get_launch_status' fields of the same names)."""
     return {
         "access": pydash.pick(access, "can_download", "can_edit", "can_host", "has_had_plan", "edit_until"),
-        "plan": pydash.pick(access["plan_subscription"], "plan", "status", "renews_at", "ends_at")
+        "plan": {
+            **pydash.pick(access["plan_subscription"], "plan", "status", "renews_at", "ends_at"),
+            "currency": _get_currency(access["plan_subscription"]),
+        }
         if access["plan_subscription"]
         else None,
-        "one_time": {"paid_at": access["one_time_subscription"]["created_at"]}
+        "one_time": {
+            "plan": access["one_time_subscription"]["plan"],
+            "paid_at": access["one_time_subscription"]["created_at"],
+        }
         if access["one_time_subscription"]
         else None,
         "domain_subscription": {
@@ -117,13 +138,21 @@ def _to_purchases(access: dict) -> dict:
     }
 
 
+def _get_currency(subscription: dict) -> str:
+    """[Pure] What a purchase is charged in, as its checkout recorded it (one without was made before VND: USD)."""
+    return pydash.get(subscription, "custom_data.currency") or payments.Currency.USD
+
+
 async def get_plans_overview(project: Project) -> dict:
     """The plans on sale, kept apart from what this project has bought, so neither is mistaken for the other:
-      plans_on_sale   the catalog, the same for every site (payments.get_plans)
+      plans_on_sale   the catalog, the same for every site (payments.get_plans); empty while purchases are closed
+      note            how to read the prices, or, while purchases are closed, what to say instead
       this_site       the project's own: {access, plan, one_time, domain_subscription} (get_launch_status' fields)
     Original purpose: the agent's get_plans tool, so it can answer plan questions from the real catalog. [I/O: reads]"""
     access = await launch_access.get_launch_access(project["id"])
-    return {"plans_on_sale": payments.get_plans(), "this_site": _to_purchases(access)}
+    if not await checkouts.are_purchases_open():
+        return {"plans_on_sale": [], "note": _PURCHASES_CLOSED_NOTE, "this_site": _to_purchases(access)}
+    return {"plans_on_sale": payments.get_plans(), "note": _PRICES_NOTE, "this_site": _to_purchases(access)}
 
 
 async def get_domain_discount(project: Project) -> dict:
@@ -131,17 +160,29 @@ async def get_domain_discount(project: Project) -> dict:
       discount    how it works, the same for every site: {terms (payments.DOMAIN_DISCOUNT_TERMS),
                   discountable_prices_per_year (the domain prices it applies to), rule}
       this_site   {eligible}: whether a domain bought now gets it
-    Original purpose: the agent's get_domain_discount tool. [I/O: reads]"""
+    While purchases are closed, just the `note` saying so. Original purpose: the agent's get_domain_discount tool.
+    [I/O: reads]"""
+    if not await checkouts.are_purchases_open():
+        return {"note": _PURCHASES_CLOSED_NOTE}
     access = await launch_access.get_launch_access(project["id"])
     return {
         "discount": {
             "terms": payments.DOMAIN_DISCOUNT_TERMS,
-            "discountable_prices_per_year": [
-                point["price_usd"] for point in payments.DOMAIN_PRICE_POINTS if point["discountable"]
-            ],
+            "discountable_prices_per_year": payments.get_domain_prices(only_discountable=True),
             "rule": _DOMAIN_DISCOUNT_RULE,
         },
         "this_site": {"eligible": await checkouts.has_domain_discount(project, access)},
+    }
+
+
+async def to_agent_domains(domain_offers: list[dict]) -> dict:
+    """Domains as the agent gets to see them: {domains}, and while purchases are closed, without their prices and
+    with the `note` saying why. Original purpose: the agent's find_domains tool. [I/O: cached read]"""
+    if await checkouts.are_purchases_open():
+        return {"domains": domain_offers}
+    return {
+        "domains": [pydash.omit(offer, "price_per_year", "prices") for offer in domain_offers],
+        "note": _PURCHASES_CLOSED_NOTE,
     }
 
 
@@ -216,7 +257,7 @@ def to_deployed_site(project: Project, active_domain: dict, is_servable: bool, a
                       None unless it's a domain they bought from us and are still paying for
     state             live | not_servable (the active domain stopped being servable, a user's own whose records broke)
                       | plan_ended (no plan running, a grace period included: the plan's over)
-    plan              the running plan {plan, status, price_usd, interval, started_at, renews_at, ends_at} | None
+    plan              the running plan {plan, status, price, currency, interval, started_at, renews_at, ends_at} | None
     live_since        when the site first came up: its first successful deployment, or, for a site without any on
                       record (an admin-set domain), when its domain went active
     last_deployed_at  its latest successful deployment | None
@@ -238,7 +279,9 @@ def to_deployed_site(project: Project, active_domain: dict, is_servable: bool, a
         "state": "plan_ended" if not plan else "live" if is_servable else "not_servable",
         "plan": {
             **pydash.pick(plan, "plan", "status", "renews_at", "ends_at"),
-            **pydash.pick(payments.PLANS[plan["plan"]], "price_usd", "interval"),
+            "price": payments.PLANS[plan["plan"]]["prices"][_get_currency(plan)],
+            "currency": _get_currency(plan),
+            "interval": payments.PLANS[plan["plan"]]["interval"],
             "started_at": plan["created_at"],
         }
         if plan

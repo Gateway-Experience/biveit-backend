@@ -41,6 +41,8 @@ all BYO domains are shown whether found/verified or not on the deploy tab or smt
 
 Note: *) on the same level means options or scenarios (only 1 is chosen or active at a time)
 
+Update 2026-12: the design is paid for first, once (AI design, or with a specialist), and includes the code. A monthly/yearly plan goes on top of it (the BE refuses a plan without it: DESIGN_REQUIRED). So below, "1 time" is now the design, and monthly/yearly = design checkout -> plan checkout (-> domain checkout). Each is its own checkout, the next one only starting once the one before is paid. Prices are in VND for buyers in Vietnam, USD for the rest. Polar only charges USD; VND is to be paid by QR code or another domestic method, not built yet (the BE refuses a VND checkout: VND_NOT_AVAILABLE).
+
 Just done building (or no checkout succeeding yet, there could be some checkout records but no subscription records/actual payments). Either from the popup or a component in the deployment area.
 - Show three options: 1 time, monthly, yearly
   *) Choose 1 time: review -> checkout

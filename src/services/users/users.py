@@ -10,6 +10,7 @@
 
 import asyncio
 import hmac
+from datetime import UTC, datetime
 from typing import Any
 
 import bcrypt
@@ -81,17 +82,23 @@ def to_profile(user_data: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def to_signup_columns(
-    user_data: dict[str, Any] | None, signup_source: dict[str, Any] | None, language: str | None = None
+    user_data: dict[str, Any] | None,
+    signup_source: dict[str, Any] | None,
+    language: str | None = None,
+    terms_version: str | None = None,
 ) -> dict[str, Any]:
-    """[Pure] What a new account is written with from the FE: its profile (to_profile), the language the app was
+    """[Pure-ish: reads the clock] What a new account is written with from the FE: its profile (to_profile), the language the app was
     showing (a UserLanguage, already validated; None keeps the column's default), plus where the visitor came from
     (dto/users.SignupSource) as meta.signup_source -- written once, here, when the account is made, and never
-    touched after. Empty fields are left out; no source at all writes none."""
+    touched after. Empty fields are left out; no source at all writes none. Which Terms they agreed to, and when, is kept
+    the same way, as meta.terms_agreement {version, agreed_at}."""
     profile = {**to_profile(user_data), **({"language": language} if language else {})}
     source = pydash.omit_by(signup_source or {}, pydash.is_none)
-    if not source:
+    agreement = {"version": terms_version, "agreed_at": datetime.now(UTC).isoformat()} if terms_version else {}
+    kept = pydash.omit_by({"signup_source": source, "terms_agreement": agreement}, pydash.is_empty)
+    if not kept:
         return profile
-    return {**profile, "meta": {**profile.get("meta", {}), "signup_source": source}}
+    return {**profile, "meta": {**profile.get("meta", {}), **kept}}
 
 
 def capture_signup(user: User, method: str, options: dict[str, Any] | None = None) -> None:
@@ -138,11 +145,12 @@ async def register(
     user_data: dict[str, Any] | None = None,
     signup_source: dict[str, Any] | None = None,
     language: str | None = None,
+    terms_version: str | None = None,
 ) -> dict:
     """Create a credentialed USER and sign them in. Raises DuplicateUser if the username is taken."""
     user = await users_repo.insert(
         {
-            **to_signup_columns(user_data, signup_source, language),
+            **to_signup_columns(user_data, signup_source, language, terms_version),
             **_to_web_identity(username),
             "password_hash": await hash_password(password),
             "user_type": UserType.USER,
@@ -166,6 +174,7 @@ async def promote_guest(
     user_data: dict[str, Any] | None = None,
     signup_source: dict[str, Any] | None = None,
     language: str | None = None,
+    terms_version: str | None = None,
 ) -> dict:
     """Turn the caller's own GUEST account into a credentialed USER in place -- same row, so everything
     already attached to them survives. Raises NotAGuest if they're already a USER, UserNotFound if the
@@ -175,7 +184,7 @@ async def promote_guest(
     user = await users_repo.update(
         guest["id"],
         {
-            **to_signup_columns(user_data, signup_source, language),
+            **to_signup_columns(user_data, signup_source, language, terms_version),
             **_to_web_identity(username),
             "password_hash": await hash_password(password),
             "user_type": UserType.USER,

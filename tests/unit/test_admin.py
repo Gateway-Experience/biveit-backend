@@ -64,6 +64,14 @@ def services(monkeypatch):
     async def get_user_overviews():
         return [{"id": 1, "email": "admin@biveit.com"}]
 
+    async def list_features():
+        return [{"key": "FEATURE_SHOW_PRICES", "enabled": False}]
+
+    async def are_purchases_open():
+        return False
+
+    monkeypatch.setattr(admin.features, "list_features", list_features)
+    monkeypatch.setattr(admin.checkouts, "are_purchases_open", are_purchases_open)
     monkeypatch.setattr(admin.projects_repo, "find", find_projects)
     monkeypatch.setattr(admin.user_service, "get_user_overviews", get_user_overviews)
     monkeypatch.setattr(admin.projects_service, "open_project", open_project)
@@ -96,6 +104,7 @@ def _client_as(user):
         ("GET", "/api/admin/projects/16"),
         ("POST", "/api/admin/projects/16/stop"),
         ("GET", "/api/admin/users"),
+        ("GET", "/api/admin/features"),
     ],
 )
 def test_only_admins_get_in(method, path, services):
@@ -120,6 +129,27 @@ def test_the_dashboard_reads(services):
         and detail["devenv"] == _DEVENV
         and detail["sections"][0]["rows"][0]["value"] == "13"
     )
+
+
+def test_switching_a_feature(services, monkeypatch):
+    switched = []
+
+    async def set_enabled(key, enabled, admin_id):
+        if key != "FEATURE_SHOW_PRICES":
+            raise admin.features.UnknownFeature(key)
+        switched.append((key, enabled, admin_id))
+
+    monkeypatch.setattr(admin.features, "set_enabled", set_enabled)
+    path = "/api/admin/features/FEATURE_SHOW_PRICES"
+    assert _client_as(_USER).put(path, json={"enabled": True}).status_code == 403
+    client = _client_as(_ADMIN)
+    assert client.put(path, json={"enabled": True}).json() == {
+        "features": [{"key": "FEATURE_SHOW_PRICES", "enabled": False}],
+        "purchases_open": False,
+    }
+    assert client.put("/api/admin/features/NOPE", json={"enabled": True}).status_code == 404
+    assert client.put(path, json={"enabled": "yes"}).status_code == 422
+    assert switched == [("FEATURE_SHOW_PRICES", True, 1)]
 
 
 def test_starting_the_project(services):

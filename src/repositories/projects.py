@@ -89,6 +89,18 @@ async def find_archived(criteria: dict[str, Any]) -> list[Project]:
     )
 
 
+async def find_names(project_ids: list[int]) -> list[dict]:
+    """[{id, name, is_open}] of these projects, wherever they are -- deleted ones too, for records that outlive them
+    (orders). is_open: the owner can still open it (not deleted, in Trash or archived)."""
+    if not project_ids:
+        return []
+    sql = """
+        SELECT id, name, (deleted_at IS NULL AND trashed_at IS NULL AND archived_at IS NULL) AS is_open
+        FROM projects WHERE id = ANY($project_ids)
+    """
+    return await postgres.fetch(sql, {"project_ids": project_ids})
+
+
 async def has_ever_created(user_id: int) -> bool:
     """Whether the user has ever made a project, counting the ones in Trash and the ones deleted for good
     (deletes are soft, so their rows are still here)."""

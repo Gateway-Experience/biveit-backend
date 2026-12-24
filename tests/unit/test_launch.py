@@ -96,6 +96,7 @@ def launch_world(monkeypatch):
         "checkouts": {},  # id -> what payments would record in its payment.checkout_created event
         "domain_subscriptions": [],
         "failures": [],
+        "purchases_open": True,
     }
 
     async def get_project_access(project_id):
@@ -118,10 +119,13 @@ def launch_world(monkeypatch):
         state["checkouts"] = {**state["checkouts"], checkout_id: {"checkout_id": checkout_id, **checkout}}
         return {"checkout_id": checkout_id, "url": f"https://pay/{checkout_id}"}
 
-    async def create_plan_checkout(user, project, plan):
+    async def create_plan_checkout(user, project, plan, terms_version):
         return record_checkout({"product": "plan", "plan": plan})
 
-    async def create_domain_checkout(user, project, domain, price, discounted, details):
+    async def are_purchases_open():
+        return state["purchases_open"]
+
+    async def create_domain_checkout(user, project, domain, price, discounted, details, terms_version):
         return record_checkout(
             {
                 "product": "domain",
@@ -140,6 +144,7 @@ def launch_world(monkeypatch):
     ]:
         monkeypatch.setattr(checkouts.payments, name, fake)
     monkeypatch.setattr(checkouts.offers, "quote_domain", quote_domain)
+    monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
     monkeypatch.setattr(domain_events, "get_domain_failures", get_domain_failures)
     return state
 
@@ -184,17 +189,30 @@ async def test_a_quote_is_the_registrars_answer_with_our_price(monkeypatch):
 
 
 def _request(**fields):
-    return LaunchCheckoutRequest(**fields)
+    return LaunchCheckoutRequest(**{"currency": "usd", "terms_version": "2026-12-19", **fields})
 
 
 def _domain_request(name, **domain_fields):
     return _request(domain={"name": name, **domain_fields}, registrant=_REGISTRANT)
 
 
-async def test_a_plan_checkout_is_just_the_plan(launch_world):
-    result = await checkouts.start_checkout(_PROJECT, _USER, _request(plan="yearly"))
-    assert result == {"product": "plan", "url": "https://pay/1"}
-    assert launch_world["checkouts"][1] == {"checkout_id": 1, "product": "plan", "plan": "yearly"}
+async def test_the_design_is_paid_for_first_then_the_plan(launch_world):
+    with pytest.raises(checkouts.LaunchRefused, match="DESIGN_REQUIRED"):
+        await checkouts.start_checkout(_PROJECT, _USER, _request(plan="yearly"))
+    design = await checkouts.start_checkout(_PROJECT, _USER, _request(plan="ai_design"))
+    assert design == {"product": "plan", "url": "https://pay/1"}
+    launch_world["access"] = {**launch_world["access"], "can_download": True}  # the design's paid
+    await checkouts.start_checkout(_PROJECT, _USER, _request(plan="yearly"))
+    assert [made["plan"] for made in launch_world["checkouts"].values()] == ["ai_design", "yearly"]
+
+
+async def test_a_buyer_shown_vnd_is_never_sent_to_polar(launch_world):
+    launch_world["access"] = _on_the_plan(launch_world)
+    domain = {"domain": {"name": "cozy.com"}, "registrant": _REGISTRANT}
+    for choice in [{"plan": "ai_design"}, {"plan": "yearly"}, domain]:
+        with pytest.raises(checkouts.LaunchRefused, match="VND_NOT_AVAILABLE"):
+            await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", **choice))
+    assert launch_world["checkouts"] == {}
 
 
 async def test_the_yearly_plans_first_domain_is_free_and_holds_its_registrant(launch_world):
@@ -282,8 +300,8 @@ def test_a_failed_domain_with_the_plan_running_asks_for_another_domain():
 @pytest.mark.parametrize(
     ("access", "fields", "code"),
     [
-        ({"plan_subscription": {"plan": "monthly"}}, {"plan": "yearly"}, "ALREADY_SUBSCRIBED"),
-        ({"can_download": True}, {"plan": "one_time"}, "ALREADY_PURCHASED"),
+        ({"can_download": True, "plan_subscription": {"plan": "monthly"}}, {"plan": "yearly"}, "ALREADY_SUBSCRIBED"),
+        ({"can_download": True}, {"plan": "specialist"}, "ALREADY_PURCHASED"),
         ({}, {"domain": {"name": "cozy.com"}, "registrant": _REGISTRANT}, "PLAN_REQUIRED"),
         (
             {"has_had_plan": True, "domain_subscription": {"domain": "a.com"}},
@@ -316,9 +334,35 @@ async def test_a_domain_that_changed_since_the_dialog_is_refused(launch_world):
         await checkouts.start_checkout(_PROJECT, _USER, _domain_request("cozy.com"))
 
 
+async def test_nothing_can_be_bought_while_purchases_are_closed(launch_world):
+    launch_world["purchases_open"] = False
+    with pytest.raises(checkouts.LaunchRefused, match="PURCHASES_CLOSED"):
+        await checkouts.start_checkout(_PROJECT, _USER, _request(plan="yearly"))
+    launch_world["access"] = _on_the_plan(launch_world)
+    with pytest.raises(checkouts.LaunchRefused, match="PURCHASES_CLOSED"):
+        await checkouts.start_checkout(_PROJECT, _USER, _domain_request("cozy.com"))
+    assert launch_world["checkouts"] == {}
+
+
+@pytest.mark.parametrize(
+    ("are_prices_shown", "are_prices_charged", "is_open"),
+    [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+)
+async def test_purchases_open_only_once_prices_are_public_and_really_charged(
+    monkeypatch, are_prices_shown, are_prices_charged, is_open
+):
+    async def is_enabled(key):
+        assert key == "FEATURE_SHOW_PRICES"
+        return are_prices_shown
+
+    monkeypatch.setattr(checkouts.features, "is_enabled", is_enabled)
+    monkeypatch.setattr(checkouts.payments, "ARE_PRICES_CHARGED", are_prices_charged)
+    assert await checkouts.are_purchases_open() is is_open
+
+
 async def test_an_unapproved_site_cant_launch(launch_world):
     with pytest.raises(checkouts.LaunchRefused, match="NOT_APPROVED"):
-        await checkouts.start_checkout({**_PROJECT, "build_approved_at": None}, _USER, _request(plan="one_time"))
+        await checkouts.start_checkout({**_PROJECT, "build_approved_at": None}, _USER, _request(plan="ai_design"))
 
 
 @pytest.fixture
@@ -794,7 +838,7 @@ async def test_the_sweep_fulfils_each_hosted_project_once(monkeypatch):
 def plan_world(monkeypatch):
     """The launch access and the plan change faked; records the plan changes. `refusal`: the status the provider
     turns a change down with (None: it goes through)."""
-    state = {"plan_subscription": None, "changes": [], "refusal": None}
+    state = {"plan_subscription": None, "changes": [], "refusal": None, "purchases_open": True}
 
     async def get_launch_access(project_id):
         return {"plan_subscription": state["plan_subscription"]}
@@ -805,7 +849,12 @@ def plan_world(monkeypatch):
         state["changes"] = [*state["changes"], (subscription["provider_ref"], plan)]
 
     monkeypatch.setattr(checkouts.launch_access, "get_launch_access", get_launch_access)
+
+    async def are_purchases_open():
+        return state["purchases_open"]
+
     monkeypatch.setattr(checkouts.payments, "change_plan", change_plan)
+    monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
     return state
 
 
@@ -813,6 +862,14 @@ async def test_upgrading_moves_the_running_monthly_plan_to_yearly(plan_world):
     plan_world["plan_subscription"] = {"plan": "monthly", "status": "active", "provider_ref": "plan-1"}
     await checkouts.upgrade_plan(_PROJECT)
     assert plan_world["changes"] == [("plan-1", "yearly")]
+
+
+async def test_no_upgrade_while_purchases_are_closed(plan_world):
+    plan_world["plan_subscription"] = {"plan": "monthly", "status": "active", "provider_ref": "plan-1"}
+    plan_world["purchases_open"] = False
+    with pytest.raises(checkouts.LaunchRefused, match="PURCHASES_CLOSED"):
+        await checkouts.upgrade_plan(_PROJECT)
+    assert plan_world["changes"] == []
 
 
 async def test_an_upgrade_the_provider_turns_down_is_refused_but_its_outage_isnt(plan_world):
@@ -970,7 +1027,8 @@ def test_a_deployed_site_carries_its_plans_price_and_dates():
         "status": "active",
         "renews_at": _ACTIVATED_AT,
         "ends_at": None,
-        "price_usd": 159,
+        "price": 349,
+        "currency": "usd",
         "interval": "year",
         "started_at": _ACTIVATED_AT,
     }

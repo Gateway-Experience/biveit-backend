@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, StringConstraints, model_validator
 
+from src.dto.users import TermsVersion
+
 _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
@@ -46,15 +48,19 @@ class DomainChoice(BaseModel):
 
 
 class LaunchCheckoutRequest(BaseModel):
-    """POST /projects/{id}/launch/checkout body: ONE thing to pay for -- a `plan` (or the one-time purchase), or,
-    with a plan running, a `domain` to buy (with its `registrant`). The provider has no cart, so buying both is two
-    checkouts, the plan first."""
+    """POST /projects/{id}/launch/checkout body: ONE thing to pay for -- a `plan` (the design, or a hosting plan once
+    the design is paid for), or, with a plan running, a `domain` to buy (with its `registrant`). The provider has no
+    cart, so buying several is several checkouts: the design, then the plan, then the domain. `currency`: the one the
+    prices were shown in (VND isn't paid through this: it's refused). `terms_version`: the Terms, and the policies that
+    go with them, the buyer ticked that they agree to; kept with the purchase."""
 
     model_config = {"extra": "forbid"}
 
-    plan: Literal["monthly", "yearly", "one_time"] | None = None
+    plan: Literal["ai_design", "specialist", "monthly", "yearly"] | None = None
+    currency: Literal["usd", "vnd"]
     domain: DomainChoice | None = None
     registrant: Registrant | None = None
+    terms_version: TermsVersion
 
     @model_validator(mode="after")
     def _check_parts(self) -> "LaunchCheckoutRequest":

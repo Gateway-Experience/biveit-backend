@@ -5,13 +5,16 @@
 # product, plan / domain}) and `origin` -- the provider copies it onto the subscription / order the checkout makes, so
 # those point back at the checkout that started them. `origin` is which deployment of ours opened it: one Polar
 # sandbox can serve prod (admins testing) and dev boxes at once, and each must only take in its own purchases.
+# In USD only: that's all Polar charges for us (a buyer in Vietnam pays in VND, not through here).
 # Also: which provider a user pays through (get_payment_provider), and changing a running plan.
+
+import pydash
 
 from src.config import settings
 from src.constants import UserRole
 from src.dto.projects import Project
 from src.dto.users import User
-from src.modules.payments.constants import PLANS, PaymentEvent, Plan, Product, Provider
+from src.modules.payments.constants import PLANS, Currency, PaymentEvent, Plan, Product, Provider
 from src.modules.payments.services import catalog, polar
 from src.repositories import events as events_repo
 
@@ -44,15 +47,26 @@ def get_origin() -> str:
     return settings.frontend_url
 
 
-async def create_plan_checkout(user: User, project: Project, plan: Plan) -> dict:
-    """A checkout for a plan (monthly / yearly) or the one-time purchase: {checkout_id, url}. [I/O]"""
-    return await _create(
-        user, project, PLANS[plan]["product_key"], {"product": PLANS[plan]["product"], "plan": plan}, {}
-    )
+async def create_plan_checkout(user: User, project: Project, plan: Plan, terms_version: str | None = None) -> dict:
+    """A checkout for the design (AI / specialist) or a plan (monthly / yearly): {checkout_id, url}. `terms_version`:
+    the Terms the buyer agreed to for it. [I/O]"""
+    item = {
+        "product": PLANS[plan]["product"],
+        "plan": plan,
+        "regular_price": pydash.get(PLANS[plan], ["regular_prices", Currency.USD]),
+        "terms_version": terms_version,
+    }
+    return await _create(user, project, PLANS[plan]["product_key"], pydash.omit_by(item, pydash.is_none), {})
 
 
 async def create_domain_checkout(
-    user: User, project: Project, domain: str, price_per_year: int, discounted: bool, details: dict
+    user: User,
+    project: Project,
+    domain: str,
+    price_per_year: int,
+    discounted: bool,
+    details: dict,
+    terms_version: str | None = None,
 ) -> dict:
     """A checkout for a domain's yearly subscription at one of our prices -- with the domain discount when
     `discounted` (today: a year's trial, so the first year's free): {checkout_id, url}. [I/O]"""
@@ -60,7 +74,7 @@ async def create_domain_checkout(
         user,
         project,
         catalog.get_domain_product_key(price_per_year),
-        {"product": Product.DOMAIN, "domain": domain},
+        pydash.omit_by({"product": Product.DOMAIN, "domain": domain, "terms_version": terms_version}, pydash.is_none),
         {"price_per_year": price_per_year, "discounted": discounted, **details},
         {"trial_interval": "year", "trial_interval_count": 1} if discounted else {},
     )
@@ -87,11 +101,16 @@ async def get_recorded_checkout(checkout_id: int | str | None) -> dict | None:
 
 
 async def _create(
-    user: User, project: Project, product_key: str, item: dict, details: dict, provider_options: dict | None = None
+    user: User,
+    project: Project,
+    product_key: str,
+    item: dict,
+    details: dict,
+    provider_options: dict | None = None,
 ) -> dict:
     """Record the checkout, then open it at the user's provider with its id attached. `item`: what it sells, also
-    sent to the provider; `details`: only kept in the event; `provider_options`: extra checkout fields for the
-    provider (a trial...)."""
+    sent to the provider; `details`: only kept in the event; `provider_options`: extra
+    checkout fields for the provider (a trial...)."""
     provider = get_payment_provider(user)
     product_id = catalog.get_product_id(provider, product_key)
     owner = {"user_id": user["id"], "project_id": project["id"]}

@@ -1,7 +1,7 @@
 # Intentions: starting a purchase from the launch dialog -- checking the user's choice is allowed for this project
 # right now (never trusting what the dialog showed: prices and availability are looked up again), then getting the
-# provider's checkout link. One thing per checkout, since the provider has no cart: a plan (or the one-time
-# purchase), or a domain to buy. Each is recorded by payments (payment.checkout_created) with only its own part:
+# provider's checkout link. One thing per checkout, since the provider has no cart: the design, a hosting
+# plan, or a domain to buy. Each is recorded by payments (payment.checkout_created) with only its own part:
 # the plan's just the plan, the domain's also who it's registered to (fulfilment reads that back once it's paid)
 # and, when discounted, the discount: its terms and the paid yearly plan that earned it (its checkout and
 # subscription) -- so the domain's checkout explains itself.
@@ -10,7 +10,10 @@
 # Also: moving a running monthly plan to yearly (a plan change on the same subscription, no checkout page).
 #
 # The rules (docs/launchflow.txt):
+# - nothing can be bought while purchases are closed (are_purchases_open)
+# - only USD goes through here: VND isn't paid through Polar, and its own payment method isn't built yet
 # - only an approved site (build_approved_at) can be launched
+# - the design is paid for first, once; a hosting plan only goes on top of it
 # - a plan doesn't need a domain: one without just waits for one (the status asks for it)
 # - a domain is only bought for a project that's had a recurring plan -- the dialog buys the plan first, then the
 #   domain, so the domain's checkout never exists before a paid plan does
@@ -22,10 +25,12 @@
 
 import pydash
 
+from src.constants import ConfigName
 from src.dto.launch import LaunchCheckoutRequest
 from src.dto.projects import Project
 from src.dto.users import User
 from src.modules import deployments, payments
+from src.services import features
 from src.services.launch import access as launch_access
 from src.services.launch import offers
 
@@ -41,14 +46,31 @@ class LaunchRefused(Exception):
         self.details = details or {}
 
 
+async def are_purchases_open() -> bool:
+    """Whether anything can be bought right now: the prices are public (the admin's flag) and they're what Polar
+    really charges. [I/O: cached read]"""
+    return payments.ARE_PRICES_CHARGED and await features.is_enabled(ConfigName.FEATURE_SHOW_PRICES)
+
+
+async def _check_purchases_open() -> None:
+    if not await are_purchases_open():
+        raise LaunchRefused("PURCHASES_CLOSED")
+
+
 async def start_checkout(project: Project, user: User, request: LaunchCheckoutRequest) -> dict:
     """Validate the choice and return its checkout: {product: plan | domain, url}. Raises LaunchRefused."""
     if not project.get("build_approved_at"):
         raise LaunchRefused("NOT_APPROVED")
+    await _check_purchases_open()
+    # Polar would charge USD: someone shown VND must never end up there (see payments.Currency).
+    if request.currency != payments.Currency.USD:
+        raise LaunchRefused("VND_NOT_AVAILABLE")
     access = await launch_access.get_launch_access(project["id"])
     if request.plan:
         _check_plan_choice(request, access)
-        plan_checkout = await payments.create_plan_checkout(user, project, payments.Plan(request.plan))
+        plan_checkout = await payments.create_plan_checkout(
+            user, project, payments.Plan(request.plan), request.terms_version
+        )
         return {"product": "plan", "url": plan_checkout["url"]}
     domain = await _check_domain_choice(project, request, access, payments.is_sandbox(user))
     domain_checkout = await payments.create_domain_checkout(
@@ -58,15 +80,21 @@ async def start_checkout(project: Project, user: User, request: LaunchCheckoutRe
         domain["price_per_year"],
         bool(domain["discount"]),
         {"registrant": request.registrant.model_dump() if request.registrant else None, "discount": domain["discount"]},
+        request.terms_version,
     )
     return {"product": "domain", "url": domain_checkout["url"]}
 
 
 def _check_plan_choice(request: LaunchCheckoutRequest, access: dict) -> None:
     """[Pure] Whether the plan fits what's already been bought. Raises LaunchRefused."""
-    if request.plan == payments.Plan.ONE_TIME and access["can_download"]:
-        raise LaunchRefused("ALREADY_PURCHASED")
-    if request.plan in {payments.Plan.MONTHLY, payments.Plan.YEARLY} and access["plan_subscription"]:
+    if not payments.PLANS[payments.Plan(request.plan)]["hosting"]:
+        if access["can_download"]:
+            raise LaunchRefused("ALREADY_PURCHASED")
+        return
+    # can_download: something was paid for already -- the design, or (before the design was sold on its own) a plan.
+    if not access["can_download"]:
+        raise LaunchRefused("DESIGN_REQUIRED")
+    if access["plan_subscription"]:
         raise LaunchRefused("ALREADY_SUBSCRIBED")
 
 
@@ -116,7 +144,8 @@ async def upgrade_plan(project: Project) -> None:
     """Move the running monthly plan to yearly: the same subscription, the provider charging the difference
     (payments.change_plan); its webhook updates the row. Raises LaunchRefused (NOT_UPGRADABLE: no running monthly
     plan, or it's been cancelled -- it only runs out its period -- or the provider turned the change down, e.g. the
-    payment failed)."""
+    payment failed; PURCHASES_CLOSED)."""
+    await _check_purchases_open()
     plan = (await launch_access.get_launch_access(project["id"]))["plan_subscription"]
     if not plan or plan["plan"] != payments.Plan.MONTHLY or plan["status"] == payments.SubscriptionStatus.CANCELLED:
         raise LaunchRefused("NOT_UPGRADABLE")

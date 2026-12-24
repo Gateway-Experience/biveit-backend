@@ -1,6 +1,6 @@
 # The payments module's own constants -- kept here rather than in src/constants.py because the module is meant to
-# stand on its own. Prices are placeholders to fine-tune (docs/plans/launch-flow.md). Each price also exists at the
-# provider as a product: the provider charges ITS price, these are what we show -- keep the two in step.
+# stand on its own. Prices are placeholders to fine-tune (docs/plans/launch-flow.md). Each USD price also exists at
+# Polar as a product: the provider charges ITS price, these are what we show -- keep the two in step.
 
 from enum import StrEnum
 
@@ -26,7 +26,7 @@ class Product(StrEnum):
 
     PLAN = "plan"  # hosting + the agent, monthly or yearly
     DOMAIN = "domain"  # one domain bought through us, yearly
-    ONE_TIME = "one_time"  # just the code
+    ONE_TIME = "one_time"  # paid once: the design (with its code)
 
 
 class TargetType(StrEnum):
@@ -69,23 +69,52 @@ class ProviderObject(StrEnum):
     ORDER = "order"
 
 
+class Currency(StrEnum):
+    """What a buyer's prices are in: VND in Vietnam, USD everywhere else (the FE says which, by the device's time zone).
+    Polar only charges the USD ones. VND is to be paid by a domestic method (a QR code...), which isn't built yet:
+    until then services/launch/checkouts refuses a VND purchase."""
+
+    USD = "usd"
+    VND = "vnd"
+
+
 class Plan(StrEnum):
+    """What a plan purchase buys (subscriptions.plan, up to 16 characters)."""
+
+    AI_DESIGN = "ai_design"
+    SPECIALIST = "specialist"  # the design, worked on with a design specialist
     MONTHLY = "monthly"
     YEARLY = "yearly"
-    ONE_TIME = "one_time"
+    ONE_TIME = "one_time"  # the old "just the code": not sold anymore, kept for the rows that have it
 
 
-# What a user can buy for a site. `hosting`: the site runs on our platform. `edit_days`: how long the agent stays
-# available after a one-time payment (a plan gives it for as long as it runs).
+# How long the agent stays available after paying for the design (a plan gives it for as long as it runs).
+_DESIGN_EDIT_DAYS = 30
+
+# What a user can buy for a site, before tax. The design is paid once, when they're happy with it, and gives them the
+# code; a plan goes on top of it, to have us host the site (services/launch/checkouts holds them to that order).
+# `prices`: by currency, the same as the FE's PRICING (biveit-frontend and biveit-landing utils/constants).
+# `regular_prices`: outside the sale, kept on each purchase so its order still shows what it was discounted from.
+# `hosting`: the site runs on our platform. `is_on_sale` False: can't be bought anymore.
 PLANS = {
-    Plan.MONTHLY: {"product": Product.PLAN, "price_usd": 19, "interval": "month", "hosting": True, "product_key": "plan-monthly"},
-    Plan.YEARLY: {"product": Product.PLAN, "price_usd": 159, "interval": "year", "hosting": True, "product_key": "plan-yearly"},
-    Plan.ONE_TIME: {"product": Product.ONE_TIME, "price_usd": 19, "interval": None, "hosting": False, "edit_days": 30, "product_key": "one-time"},
+    Plan.AI_DESIGN: {"product": Product.ONE_TIME, "prices": {Currency.USD: 149, Currency.VND: 2_990_000}, "regular_prices": {Currency.USD: 219, Currency.VND: 4_290_000}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "design-ai", "is_on_sale": True},
+    Plan.SPECIALIST: {"product": Product.ONE_TIME, "prices": {Currency.USD: 399, Currency.VND: 7_990_000}, "regular_prices": {Currency.USD: 599, Currency.VND: 11_490_000}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "design-specialist", "is_on_sale": True},
+    Plan.MONTHLY: {"product": Product.PLAN, "prices": {Currency.USD: 39, Currency.VND: 990_000}, "regular_prices": {Currency.USD: 59, Currency.VND: 1_490_000}, "interval": "month", "hosting": True, "product_key": "plan-monthly", "is_on_sale": True},
+    Plan.YEARLY: {"product": Product.PLAN, "prices": {Currency.USD: 349, Currency.VND: 8_990_000}, "regular_prices": {Currency.USD: 499, Currency.VND: 12_890_000}, "interval": "year", "hosting": True, "product_key": "plan-yearly", "is_on_sale": True},
+    Plan.ONE_TIME: {"product": Product.ONE_TIME, "prices": {Currency.USD: 19}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "one-time", "is_on_sale": False},
 }  # fmt: skip
+
+# Whether the products at Polar charge what the site shows. False closes every purchase (services/launch/checkouts.
+# are_purchases_open), whatever the admin's "Show prices" flag says, so nobody is charged an amount they weren't shown.
+# False since the 2026-12 prices (design + plan): the products at Polar are still the old ones. Back to
+# True once scripts/create_polar_products.py has made and repriced them, its ids are in PRODUCT_IDS, and a sandbox
+# checkout has been seen charging the right amount.
+ARE_PRICES_CHARGED = False
 
 # What we charge for a domain, per year: the cheapest point at or above what the registrar charges us for a year
 # on average (DOMAIN_BLEND_*). Above the last one, premium, or a TLD that needs more than a year up front: not
-# sold. `discountable`: can get the domain discount (with the yearly plan).
+# sold. `price_usd` is also what names the point (a checkout, an offer); `price_vnd` is the same price in Vietnam.
+# `discountable`: can get the domain discount (with the yearly plan).
 # What the domain discount is, as a domain checkout records it (its `discount.terms`). One kind for now: the first
 # year free, sold as a trial on the domain's own product (a year's trial set on its checkout -- no charge today,
 # then the normal yearly price).
@@ -98,11 +127,11 @@ DOMAIN_BLEND_MAX_RENEWAL_USD = 100
 DOMAIN_BLEND_FIRST_TERM_WEIGHT = 0.7
 
 DOMAIN_PRICE_POINTS = [
-    {"price_usd": 10, "max_registrar_usd": 10, "discountable": True, "product_key": "domain-10"},
-    {"price_usd": 15, "max_registrar_usd": 15, "discountable": True, "product_key": "domain-15"},
-    {"price_usd": 20, "max_registrar_usd": 20, "discountable": True, "product_key": "domain-20"},
-    {"price_usd": 30, "max_registrar_usd": 30, "discountable": False, "product_key": "domain-30"},
-    {"price_usd": 40, "max_registrar_usd": 40, "discountable": False, "product_key": "domain-40"},
+    {"price_usd": 10, "price_vnd": 269_000, "max_registrar_usd": 10, "discountable": True, "product_key": "domain-10"},
+    {"price_usd": 15, "price_vnd": 399_000, "max_registrar_usd": 15, "discountable": True, "product_key": "domain-15"},
+    {"price_usd": 20, "price_vnd": 530_000, "max_registrar_usd": 20, "discountable": True, "product_key": "domain-20"},
+    {"price_usd": 30, "price_vnd": 790_000, "max_registrar_usd": 30, "discountable": False, "product_key": "domain-30"},
+    {"price_usd": 40, "price_vnd": 1_050_000, "max_registrar_usd": 40, "discountable": False, "product_key": "domain-40"},
 ]  # fmt: skip
 
 # Each product_key above as a product id at the provider, per environment (each Polar world has its own products;

@@ -6,7 +6,7 @@
 # - JSON over HTTPS, Bearer organization access token. Live: api.polar.sh; sandbox: sandbox-api.polar.sh.
 # - A checkout is for products (we always send one). Its `metadata` is copied onto the order and subscription it
 #   makes, so fetching those later still says whose they are.
-# - Amounts are in cents.
+# - Amounts are in cents: Polar only ever charges USD here (a buyer in Vietnam pays in VND some other way).
 # - Webhooks follow Standard Webhooks: headers webhook-id / webhook-timestamp / webhook-signature, the signature a
 #   base64 HMAC-SHA256 of "<id>.<timestamp>.<raw body>" keyed with the secret's base64 part (after "whsec_").
 # - A subscription cancelled at period end stays `active` with cancel_at_period_end set, until it ends (`canceled`).
@@ -141,6 +141,11 @@ async def find_products(provider: Provider) -> list[dict]:
 async def create_product(provider: Provider, product: dict) -> dict:
     """Make a product (Polar's product-create body). Returns it. [I/O]"""
     return await _call_api(provider, "POST", "products/", product)
+
+
+async def update_product(provider: Provider, product_id: str, changes: dict) -> dict:
+    """Change a product (Polar's product-update body; `prices` replaces all its prices). Returns it. [I/O]"""
+    return await _call_api(provider, "PATCH", f"products/{product_id}", changes)
 
 
 def to_order_status(order: dict) -> SubscriptionStatus:

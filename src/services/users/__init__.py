@@ -21,7 +21,12 @@
 # layout can move without touching them. Add to __all__ when a new function is meant for outside use.
 
 from src.services.users.avatars import AvatarNotFound, InvalidAvatar, remove_avatar, resolve_avatar_file, save_avatar
-from src.services.users.google import GoogleEmailNotVerified, GoogleEmailTaken, signin_google
+from src.services.users.google import (
+    GoogleEmailNotVerified,
+    GoogleEmailTaken,
+    GoogleTermsNotAccepted,
+    signin_google,
+)
 from src.services.users.impersonation import (
     CannotImpersonate,
     NotImpersonating,
@@ -51,6 +56,7 @@ __all__ = [
     "DuplicateUser",
     "GoogleEmailNotVerified",
     "GoogleEmailTaken",
+    "GoogleTermsNotAccepted",
     "InvalidAvatar",
     "InvalidCredentials",
     "InvalidResetToken",

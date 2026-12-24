@@ -157,7 +157,8 @@ async def test_a_payment_event_has_the_same_uuid_however_often_its_sent(monkeypa
 
 
 def test_an_email_signup_is_sent_with_the_browsers_session(monkeypatch, captured):
-    async def register(username, password, user_data, signup_source=None, language=None):
+    async def register(username, password, user_data, signup_source=None, language=None, terms_version=None):
+        assert terms_version == "2026-12-19"
         assert signup_source == {
             "utm_source": "facebook",
             "utm_medium": None,
@@ -178,6 +179,7 @@ def test_an_email_signup_is_sent_with_the_browsers_session(monkeypatch, captured
             "username": "a@b.c",
             "password": "long-enough-1",
             "first_name": "A",
+            "terms_version": "2026-12-19",
             "signup_source": {"utm_source": "facebook", "referring_domain": "l.facebook.com", "fbclid": "fb-1"},
         },
         headers={"X-POSTHOG-SESSION-ID": "s-1"},

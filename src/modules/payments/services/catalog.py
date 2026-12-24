@@ -10,6 +10,7 @@ from src.modules.payments.constants import (
     DOMAIN_PRICE_POINTS,
     PLANS,
     PRODUCT_IDS,
+    Currency,
     Plan,
     Product,
     Provider,
@@ -17,14 +18,18 @@ from src.modules.payments.constants import (
 
 
 def get_plans() -> list[dict]:
-    """[Pure] The plans as the FE shows them: [{key, product, price_usd, interval, hosting, edit_days}]."""
-    return [{"key": key, **pydash.omit(plan, "product_key")} for key, plan in PLANS.items()]
+    """[Pure] What's on sale, as the FE shows it: [{key, product, prices ({usd, vnd}), interval, hosting, edit_days}]."""
+    return [
+        {"key": key, **pydash.omit(plan, "product_key", "is_on_sale", "regular_prices")}
+        for key, plan in PLANS.items()
+        if plan["is_on_sale"]
+    ]
 
 
 def to_domain_offer(registrar_quote: dict) -> dict:
     """[Pure] What we'd charge for a domain, from the registrar's quote ({price_usd, renewal_price_usd, min_years,
-    premium, available} -- domains.check_domains' shape): {price_per_year, discountable, sold}. Not sold
-    when it's taken, premium, needs more than a year up front, or costs more than our last price point."""
+    premium, available} -- domains.check_domains' shape): {price_per_year (USD, what names our price), prices ({usd,
+    vnd}: what's charged, by currency), discountable, sold}; both prices None when it isn't sold. Not sold when it's taken, premium, needs more than a year up front, or costs more than our last price point."""
     price_point = _get_price_point(_get_yearly_cost(registrar_quote))
     sold = bool(
         registrar_quote.get("available")
@@ -34,6 +39,7 @@ def to_domain_offer(registrar_quote: dict) -> dict:
     )
     return {
         "price_per_year": price_point["price_usd"] if sold and price_point else None,
+        "prices": _to_prices(price_point) if sold and price_point else None,
         "discountable": bool(sold and price_point and price_point["discountable"]),
         "sold": sold,
     }
@@ -66,6 +72,16 @@ def describe_product(provider: Provider, product_id: str) -> dict | None:
     if price_point:
         return {"product": Product.DOMAIN, "price_per_year": price_point["price_usd"]}
     return None
+
+
+def _to_prices(price_point: dict) -> dict:
+    """[Pure] A domain price point's price in each currency."""
+    return {Currency.USD: price_point["price_usd"], Currency.VND: price_point["price_vnd"]}
+
+
+def get_domain_prices(only_discountable: bool = False) -> list[dict]:
+    """[Pure] Every yearly price a domain of ours can have, cheapest first: [{usd, vnd}]."""
+    return [_to_prices(point) for point in DOMAIN_PRICE_POINTS if point["discountable"] or not only_discountable]
 
 
 def _get_yearly_cost(registrar_quote: dict) -> float:

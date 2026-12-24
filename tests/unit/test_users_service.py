@@ -251,9 +251,29 @@ def fake_repo(monkeypatch):
     return install
 
 
+_TERMS = "2026-12-19"
+
+
+async def test_google_needs_the_terms_agreed_to_for_a_new_account_only(fake_repo):
+    guest = _user(id=3, username=None, user_type=UserType.GUEST)
+    repo = fake_repo([guest])
+    with pytest.raises(user_service.GoogleTermsNotAccepted):
+        await user_service.signin_google(_claims(), guest_id=3)
+    assert repo.rows == {3: guest}
+    fake_repo([_user(id=7, platform="GOOGLE", platform_id="1234567890")])
+    assert (await user_service.signin_google(_claims()))["user"]["id"] == 7
+
+
+async def test_google_keeps_which_terms_were_agreed_to(fake_repo):
+    fake_repo([])
+    agreement = (await user_service.signin_google(_claims(), terms_version=_TERMS))["user"]["meta"]["terms_agreement"]
+    assert agreement["version"] == _TERMS
+    assert agreement["agreed_at"]
+
+
 async def test_google_creates_a_new_user_keyed_on_sub(fake_repo):
     repo = fake_repo([])
-    result = await user_service.signin_google(_claims())
+    result = await user_service.signin_google(_claims(), terms_version=_TERMS)
     assert result["is_new"] is True
     assert (result["user"]["platform"], result["user"]["platform_id"]) == ("GOOGLE", "1234567890")  # the sub
     assert result["user"]["username"] == "a@b.c"
@@ -263,7 +283,7 @@ async def test_google_creates_a_new_user_keyed_on_sub(fake_repo):
 
 async def test_google_existing_sub_signs_in_without_duplicating(fake_repo):
     repo = fake_repo([_user(id=7, platform="GOOGLE", platform_id="1234567890", username="a@b.c")])
-    result = await user_service.signin_google(_claims(picture="https://new-pic"))
+    result = await user_service.signin_google(_claims(picture="https://new-pic"), terms_version=_TERMS)
     assert result["is_new"] is False
     assert result["user"]["id"] == 7
     assert result["user"]["profile_picture"] == "https://new-pic"
@@ -273,13 +293,13 @@ async def test_google_existing_sub_signs_in_without_duplicating(fake_repo):
 async def test_google_leaves_an_uploaded_avatar_alone(fake_repo):
     uploaded = "/avatars/u7hash/avatar-0123456789abcdef.png"
     fake_repo([_user(id=7, platform="GOOGLE", platform_id="1234567890", username="a@b.c", profile_picture=uploaded)])
-    result = await user_service.signin_google(_claims(picture="https://new-pic"))
+    result = await user_service.signin_google(_claims(picture="https://new-pic"), terms_version=_TERMS)
     assert result["user"]["profile_picture"] == uploaded
 
 
 async def test_google_promotes_the_guest_when_sub_is_new(fake_repo):
     repo = fake_repo([_user(id=3, username=None, user_type=UserType.GUEST, tags=["EARLY"])])
-    result = await user_service.signin_google(_claims(), guest_id=3)
+    result = await user_service.signin_google(_claims(), guest_id=3, terms_version=_TERMS)
     assert result["is_new"] is True
     assert result["user"]["id"] == 3  # promoted in place
     assert repo.rows[3]["user_type"] == UserType.USER
@@ -290,14 +310,14 @@ async def test_google_promotes_the_guest_when_sub_is_new(fake_repo):
 async def test_google_leaves_the_guest_alone_when_sub_exists(fake_repo):
     guest = _user(id=3, username=None, user_type=UserType.GUEST)
     repo = fake_repo([guest, _user(id=7, platform="GOOGLE", platform_id="1234567890")])
-    result = await user_service.signin_google(_claims(), guest_id=3)
+    result = await user_service.signin_google(_claims(), guest_id=3, terms_version=_TERMS)
     assert result["user"]["id"] == 7
     assert repo.rows[3] == guest
 
 
 async def test_google_never_promotes_a_real_user_named_as_guest(fake_repo):
     repo = fake_repo([_user(id=3, user_type=UserType.USER, username="bob")])
-    result = await user_service.signin_google(_claims(), guest_id=3)
+    result = await user_service.signin_google(_claims(), guest_id=3, terms_version=_TERMS)
     assert result["user"]["id"] != 3
     assert repo.rows[3]["username"] == "bob"
 
@@ -305,7 +325,7 @@ async def test_google_never_promotes_a_real_user_named_as_guest(fake_repo):
 async def test_google_rejects_an_unverified_email(fake_repo):
     repo = fake_repo([])
     with pytest.raises(user_service.GoogleEmailNotVerified):
-        await user_service.signin_google(_claims(email_verified=False))
+        await user_service.signin_google(_claims(email_verified=False), terms_version=_TERMS)
     assert repo.rows == {}
 
 
@@ -314,7 +334,7 @@ async def test_google_new_account_with_a_registered_email_fails(fake_repo):
     password_account = _user(id=1, username="a@b.c")
     repo = fake_repo([password_account])
     with pytest.raises(user_service.GoogleEmailTaken):
-        await user_service.signin_google(_claims())
+        await user_service.signin_google(_claims(), terms_version=_TERMS)
     assert repo.rows == {1: password_account}
 
 
@@ -323,32 +343,32 @@ async def test_google_registered_email_leaves_the_guest_untouched(fake_repo):
     guest = _user(id=3, username=None, user_type=UserType.GUEST)
     repo = fake_repo([guest, _user(id=1, username="a@b.c")])
     with pytest.raises(user_service.GoogleEmailTaken):
-        await user_service.signin_google(_claims(), guest_id=3)
+        await user_service.signin_google(_claims(), guest_id=3, terms_version=_TERMS)
     assert repo.rows[3] == guest
 
 
 async def test_google_existing_sub_signs_in_even_if_email_matches_a_username(fake_repo):
     # Their own Google account's username IS the email -- that's a sign-in, not a collision.
     fake_repo([_user(id=7, platform="GOOGLE", platform_id="1234567890", username="a@b.c")])
-    result = await user_service.signin_google(_claims())
+    result = await user_service.signin_google(_claims(), terms_version=_TERMS)
     assert result["user"]["id"] == 7
 
 
 async def test_google_new_account_gets_the_apps_language(fake_repo):
     repo = fake_repo([])
-    result = await user_service.signin_google(_claims(), language="ko")
+    result = await user_service.signin_google(_claims(), language="ko", terms_version=_TERMS)
     assert repo.rows[result["user"]["id"]]["language"] == "ko"
 
 
 async def test_google_sign_in_leaves_the_language_alone(fake_repo):
     repo = fake_repo([_user(id=7, platform="GOOGLE", platform_id="1234567890", language="vi")])
-    await user_service.signin_google(_claims(), language="ko")
+    await user_service.signin_google(_claims(), language="ko", terms_version=_TERMS)
     assert repo.rows[7]["language"] == "vi"
 
 
 async def test_google_username_is_the_email(fake_repo):
     fake_repo([])
-    result = await user_service.signin_google(_claims())
+    result = await user_service.signin_google(_claims(), terms_version=_TERMS)
     assert result["user"]["username"] == "a@b.c"
 
 
@@ -378,12 +398,17 @@ def test_the_language_can_be_set_to_a_supported_one(body, valid):
 
 
 def test_signup_needs_a_first_name_but_not_a_last_one():
-    request = RegisterRequest(username="a@b.c", password="password1", first_name="  Ana ")
+    request = RegisterRequest(username="a@b.c", password="password1", first_name="  Ana ", terms_version=_TERMS)
     assert (request.first_name, request.last_name) == ("Ana", "")
     with pytest.raises(ValidationError):
-        RegisterRequest(username="a@b.c", password="password1", first_name="   ")
+        RegisterRequest(username="a@b.c", password="password1", first_name="   ", terms_version=_TERMS)
     with pytest.raises(ValidationError):
-        RegisterRequest(username="a@b.c", password="password1")
+        RegisterRequest(username="a@b.c", password="password1", terms_version=_TERMS)
+
+
+def test_signup_needs_the_terms_agreed_to():
+    with pytest.raises(ValidationError, match="terms_version"):
+        RegisterRequest(username="a@b.c", password="password1", first_name="Ana")
 
 
 def test_profile_edit_refuses_a_null_name():

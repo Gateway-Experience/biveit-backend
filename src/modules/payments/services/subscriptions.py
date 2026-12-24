@@ -14,6 +14,7 @@ from datetime import datetime
 import pydash
 
 from src.modules.payments.constants import (
+    PLANS,
     Billing,
     Plan,
     Product,
@@ -24,6 +25,9 @@ from src.modules.payments.constants import (
 )
 from src.modules.payments.repositories import subscriptions as subscriptions_repo
 from src.modules.payments.services import polar
+
+# Polar's order statuses that mean money came in (and maybe went back).
+_PAID_ORDER_STATUSES = {"paid", "partially_refunded", "refunded"}
 
 
 class PlanExists(Exception):
@@ -55,6 +59,28 @@ async def refund_latest_payment(subscription: dict, reason: str = "service_disru
     latest_paid = pydash.find(orders, lambda order: order.get("paid") and order.get("refundable_amount"))
     if latest_paid:
         await polar.refund_order(provider, latest_paid, reason)
+
+
+async def find_payments(subscription: dict) -> list[dict]:
+    """What was paid for a purchase, newest first (see _to_payment): the one-time purchase's own order, or every
+    order of a subscription -- those are Polar's to list, so a recurring one asks it. [I/O]"""
+    if subscription["billing"] == Billing.LIFETIME:
+        orders = [subscription["snapshot"]]
+    else:
+        orders = await polar.find_subscription_orders(Provider(subscription["provider"]), subscription["provider_ref"])
+    return [_to_payment(order) for order in orders if order.get("paid") or order.get("status") in _PAID_ORDER_STATUSES]
+
+
+def _to_payment(order: dict) -> dict:
+    """[Pure] A paid Polar order in whole units of its currency (Polar's are cents): {paid_at, price (before tax), tax,
+    total, refunded (tax included)}."""
+    return {
+        "paid_at": order.get("created_at"),
+        "price": (order.get("net_amount") or 0) / 100,
+        "tax": (order.get("tax_amount") or 0) / 100,
+        "total": (order.get("total_amount") or 0) / 100,
+        "refunded": ((order.get("refunded_amount") or 0) + (order.get("refunded_tax_amount") or 0)) / 100,
+    }
 
 
 # --- set by an admin ---
@@ -110,7 +136,7 @@ def _to_admin_plan_columns(plan: Plan, starts_at: datetime, ends_at: datetime) -
     """[Pure] The columns that make an admin's row the plan asked for. Raises InvalidPlanPeriod."""
     if ends_at <= starts_at:
         raise InvalidPlanPeriod(starts_at, ends_at)
-    if plan == Plan.ONE_TIME:
+    if PLANS[plan]["product"] == Product.ONE_TIME:
         kind = {"product": Product.ONE_TIME, "billing": Billing.LIFETIME, "provider_object": ProviderObject.ORDER,
                 "status": SubscriptionStatus.ACTIVE}  # fmt: skip
     else:

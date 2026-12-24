@@ -81,6 +81,11 @@ class SignupSource(BaseModel):
     fbclid: _SignupSourceValue | None = None
 
 
+# Which Terms (and the policies that go with them) the person ticked that they agree to: the FE's TERMS_VERSION, their
+# date. Required: nobody gets an account without agreeing first (e-commerce law 122/2025/QH15, article 11.4).
+TermsVersion = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\d{4}-\d{2}-\d{2}$")]
+
+
 class RegisterRequest(BaseModel):
     """POST /user/register body. `user_data` is the free-form profile blob the FE sends alongside the
     credentials. Only the profile columns (services/users.to_profile) are written as such; anything else
@@ -91,6 +96,7 @@ class RegisterRequest(BaseModel):
     first_name: _FirstName
     last_name: _LastName = ""
     user_data: dict[str, Any] = {}
+    terms_version: TermsVersion
     signup_source: SignupSource | None = None
     # The language the app was showing them in, kept as the new account's language.
     language: UserLanguage | None = None
@@ -124,6 +130,7 @@ class PromoteRequest(BaseModel):
     first_name: _FirstName
     last_name: _LastName = ""
     user_data: dict[str, Any] = {}
+    terms_version: TermsVersion
     signup_source: SignupSource | None = None
     # As RegisterRequest's.
     language: UserLanguage | None = None

@@ -45,6 +45,9 @@
 #                                     404 USER_NOT_FOUND, 409 CANNOT_IMPERSONATE (an admin, or already viewing as someone)
 #   GET  /admin/sandbox-mode          the calling admin's own sandbox mode {sandbox, effective, server_sandbox}
 #   PUT  /admin/sandbox-mode          {sandbox}: switch their own purchases (payments + domains) to sandbox or back
+#   GET  /admin/features              {features: [{key, group, label, description, enabled}], purchases_open}: the
+#                                     feature flags (services/features), and whether anything can be bought right now
+#   PUT  /admin/features/{key}        {enabled}: switch one, in effect at once; returns GET's shape. 404 UNKNOWN_FEATURE
 #   GET  /admin/ai-usage?since=&until=   what the agents cost in [since, until) (ISO datetimes): {total_usd, users,
 #                                     projects} (services/agent/usage.get_cost_report)
 #   GET  /admin/ai-usage/projects/{id}?since=&until=  that project's cost per hour / day: {bucket, points}
@@ -65,6 +68,7 @@ from src.config import settings
 from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT, UserType
 from src.controllers.conversations import to_file_response
 from src.dto.ai_conversations import AiMessage
+from src.dto.features import SetFeatureRequest
 from src.dto.projects import Project, ProjectPlanRequest, SetDomainsRequest
 from src.dto.users import SetSandboxModeRequest, User
 from src.modules import deployments, payments
@@ -73,11 +77,11 @@ from src.repositories import ai_messages as ai_messages_repo
 from src.repositories import projects as projects_repo
 from src.repositories import support_requests as support_requests_repo
 from src.repositories import users as users_repo
-from src.services import activity, devenv, platform_status
+from src.services import activity, devenv, features, platform_status
 from src.services import agent as agent_service
 from src.services import projects as projects_service
 from src.services import users as user_service
-from src.services.launch import fulfilment
+from src.services.launch import checkouts, fulfilment
 from src.utils.auth import require_admin, set_access_cookie
 from src.utils.common import spawn, utc_now
 from src.utils.logging import log_http_error
@@ -380,6 +384,33 @@ def _to_sandbox_mode(user: User) -> dict:
         "effective": payments.is_sandbox(user),
         "server_sandbox": settings.sandbox_mode,
     }
+
+
+async def _get_features() -> dict:
+    return {"features": await features.list_features(), "purchases_open": await checkouts.are_purchases_open()}
+
+
+@router.get("/admin/features")
+async def list_features(request: Request) -> dict:
+    try:
+        return await _get_features()
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.put("/admin/features/{key}")
+async def set_feature(
+    key: str, body: SetFeatureRequest, request: Request, admin: User = Depends(require_admin)
+) -> dict:
+    try:
+        await features.set_enabled(key, body.enabled, admin["id"])
+        return await _get_features()
+    except features.UnknownFeature as error:
+        raise HTTPException(status_code=404, detail="UNKNOWN_FEATURE") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
 
 
 def _check_range(since: datetime, until: datetime) -> None:

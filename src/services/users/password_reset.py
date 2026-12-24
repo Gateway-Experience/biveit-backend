@@ -55,10 +55,10 @@ _EMAIL_COPY = {
     UserLanguage.VI: {
         "subject": "Đặt lại mật khẩu Biveit",
         "text": (
-            "Có người (hy vọng là bạn) đã yêu cầu đặt lại mật khẩu cho tài khoản Biveit của bạn.\n\n"
-            "Đặt mật khẩu mới tại đây: {link}\n\n"
-            "Liên kết chỉ dùng được một lần và hết hạn sau {minutes} phút. "
-            "Nếu bạn không yêu cầu, hãy bỏ qua email này -- mật khẩu của bạn vẫn giữ nguyên."
+            "Biveit đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn.\n\n"
+            "Hãy mở liên kết sau để đặt mật khẩu mới: {link}\n\n"
+            "Liên kết chỉ dùng được một lần và sẽ hết hạn sau {minutes} phút. "
+            "Nếu bạn không gửi yêu cầu này, hãy bỏ qua email. Mật khẩu của bạn sẽ không thay đổi."
         ),
         "button": "Đặt mật khẩu mới",
     },

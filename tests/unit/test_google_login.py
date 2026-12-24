@@ -40,11 +40,12 @@ def google(monkeypatch, configure):
     async def fake_authorize_access_token(request):
         return {"userinfo": _CLAIMS}
 
-    async def fake_signin_google(claims, guest_id=None, signup_source=None, language=None):
+    async def fake_signin_google(claims, guest_id=None, signup_source=None, language=None, terms_version=None):
         calls["claims"] = claims
         calls["guest_id"] = guest_id
         calls["signup_source"] = signup_source
         calls["language"] = language
+        calls["terms_version"] = terms_version
         return {"user": {"id": 1}, "token": "minted-token", "is_new": True}
 
     monkeypatch.setattr(oauth.google, "authorize_redirect", fake_authorize_redirect)
@@ -176,7 +177,7 @@ def test_user_cancelling_on_google(configure):
 
 
 def test_unverified_email(monkeypatch, google):
-    async def raise_unverified(claims, guest_id=None, signup_source=None, language=None):
+    async def raise_unverified(claims, guest_id=None, signup_source=None, language=None, terms_version=None):
         raise user_service.GoogleEmailNotVerified("nope")
 
     monkeypatch.setattr(user_service, "signin_google", raise_unverified)
@@ -188,7 +189,7 @@ def test_unverified_email(monkeypatch, google):
 
 
 def test_registered_email(monkeypatch, google):
-    async def raise_taken(claims, guest_id=None, signup_source=None, language=None):
+    async def raise_taken(claims, guest_id=None, signup_source=None, language=None, terms_version=None):
         raise user_service.GoogleEmailTaken("taken")
 
     monkeypatch.setattr(user_service, "signin_google", raise_taken)
@@ -200,7 +201,7 @@ def test_registered_email(monkeypatch, google):
 
 
 def test_unexpected_failure_still_redirects(monkeypatch, google):
-    async def explode(claims, guest_id=None, signup_source=None, language=None):
+    async def explode(claims, guest_id=None, signup_source=None, language=None, terms_version=None):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(user_service, "signin_google", explode)
@@ -215,3 +216,25 @@ def test_logout_clears_the_cookie(configure):
     response = _client().post("/api/auth/logout")
     assert response.status_code == 200
     assert f'{ACCESS_TOKEN_COOKIE}=""' in response.headers["set-cookie"]
+
+
+# --- agreeing to the Terms ---
+
+
+@pytest.mark.parametrize(("sent", "kept"), [("2026-12-19", "2026-12-19"), ("yes", None), (None, None)])
+def test_the_agreed_terms_reach_the_signup(google, sent, kept):
+    client = _client()
+    client.get("/api/auth/google/login", params={"terms_version": sent} if sent else {})
+    client.get("/api/auth/google/callback")
+    assert google["terms_version"] == kept
+
+
+def test_a_new_account_without_the_terms_goes_to_the_signup_page(google, monkeypatch):
+    async def refuse(*args):
+        raise user_service.GoogleTermsNotAccepted("terms not accepted")
+
+    monkeypatch.setattr(user_service, "signin_google", refuse)
+    client = _client()
+    client.get("/api/auth/google/login")
+    response = client.get("/api/auth/google/callback")
+    assert response.headers["location"] == f"{_FRONTEND}/register?error=TERMS_NOT_ACCEPTED"

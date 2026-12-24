@@ -32,11 +32,16 @@ class GoogleEmailTaken(Exception):
     note."""
 
 
+class GoogleTermsNotAccepted(Exception):
+    """This would make a NEW account, and the person hasn't agreed to the Terms (they came from the log-in page)."""
+
+
 async def signin_google(
     claims: dict[str, Any],
     guest_id: int | None = None,
     signup_source: dict[str, Any] | None = None,
     language: str | None = None,
+    terms_version: str | None = None,
 ) -> dict:
     """Sign in (or sign up) with Google. Keyed on `sub` (stable per Google account; emails can change
     hands). Three outcomes:
@@ -46,7 +51,8 @@ async def signin_google(
     `signup_source` (dto/users.SignupSource) and `language` (the app's, a UserLanguage) are kept on a new account
     only (a promoted guest included); a sign-in to an existing one leaves theirs alone. The username is the email, as for password accounts. It's set once at sign-up and NOT refreshed
     on later sign-ins -- if their Google address changes, the new one may already be someone else's. Raises GoogleEmailNotVerified if Google doesn't
-    vouch for the email, GoogleEmailTaken if a new account's email is already a username. Only explicit
+    vouch for the email, GoogleEmailTaken if a new account's email is already a username, GoogleTermsNotAccepted for a new
+    account without `terms_version` (the Terms they agreed to, kept on it). Only explicit
     fields are written -- nothing else from Google (tokens included) is kept."""
     if not claims.get("email_verified"):
         raise GoogleEmailNotVerified("google email not verified", {"sub": claims.get("sub")})
@@ -64,6 +70,9 @@ async def signin_google(
     if await users_repo.get_by_username(claims["email"]):
         raise GoogleEmailTaken("email already registered", {"sub": claims["sub"]})
 
+    if not terms_version:
+        raise GoogleTermsNotAccepted("terms not accepted", {"sub": claims["sub"]})
+
     guest = await users_repo.get(guest_id) if guest_id is not None else None
     signup = {
         "platform": UserPlatform.GOOGLE,
@@ -76,7 +85,7 @@ async def signin_google(
         "user_type": UserType.USER,
         "username": claims["email"],
     }
-    signup_with_source = {**signup, **to_signup_columns(None, signup_source, language)}
+    signup_with_source = {**signup, **to_signup_columns(None, signup_source, language, terms_version)}
     if guest and guest["user_type"] == UserType.GUEST:
         promoted = await users_repo.update(
             guest["id"], {**signup_with_source, "tags": pydash.union(guest["tags"], ["GOOGLE"])}

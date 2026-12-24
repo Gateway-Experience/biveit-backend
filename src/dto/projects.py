@@ -130,6 +130,6 @@ class ProjectPlanRequest(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    plan: Literal["monthly", "yearly", "one_time"]
+    plan: Literal["ai_design", "specialist", "monthly", "yearly", "one_time"]
     starts_at: AwareDatetime
     ends_at: AwareDatetime

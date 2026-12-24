@@ -15,7 +15,7 @@
 # session at /login -- never from a query param.
 #
 # NEVER A 500 PAGE: the callback runs as a top-level browser navigation, so every failure redirects to
-# FRONTEND_URL/login?error=<GoogleLoginError> instead. Expected failures (user cancelled, stale or
+# FRONTEND_URL/login?error=<GoogleLoginError> instead (/register for TERMS_NOT_ACCEPTED). Expected failures (user cancelled, stale or
 # forged state, unverified or already-registered email) aren't logged as errors; anything else is.
 # References: src/utils/oauth.py (client registration), src/services/users.signin_google.
 
@@ -25,11 +25,11 @@ import pydash
 from authlib.integrations.starlette_client import OAuthError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from src.config import settings
 from src.constants import GoogleLoginError, UserLanguage, UserType
-from src.dto.users import SignupSource, User
+from src.dto.users import SignupSource, TermsVersion, User
 from src.services import users as user_service
 from src.utils.auth import clear_access_cookie, get_current_user, get_current_user_optional, set_access_cookie
 from src.utils.logging import log_http_error
@@ -63,8 +63,17 @@ def _to_safe_next(next_path: str | None) -> str:
     return next_path if is_plain_path else "/"
 
 
-def _redirect_to_frontend_error(code: GoogleLoginError) -> RedirectResponse:
-    return RedirectResponse(f"{settings.frontend_url}/login?{urlencode({'error': code})}", status_code=302)
+def _redirect_to_frontend_error(code: GoogleLoginError, page: str = "login") -> RedirectResponse:
+    return RedirectResponse(f"{settings.frontend_url}/{page}?{urlencode({'error': code})}", status_code=302)
+
+
+def _to_terms_version(value: str | None) -> str | None:
+    """[Pure] The agreed Terms' version from the login link, or None for a missing or malformed one -- which only
+    matters if this turns out to be a signup (it's then asked for)."""
+    try:
+        return TypeAdapter(TermsVersion).validate_python(value)
+    except ValidationError:
+        return None
 
 
 def _read_signup_source(request: Request) -> dict:
@@ -81,13 +90,15 @@ async def login_google(
     request: Request,
     next_path: str | None = Query(None, alias="next"),
     language: str | None = None,
+    terms_version: str | None = None,
     user: User | None = Depends(get_current_user_optional),
 ) -> Response:
     """Start Google login: remember where to land, which guest (if the caller is one) to promote, where the
     visitor came from (dto/users.SignupSource) and the language the app was showing them (a UserLanguage) -- as
     plain query params, since this is a full-page redirect, so there's no body -- then redirect to Google's consent
     screen. The source and the language are only used if this turns out to be a signup; a language we don't have
-    is dropped rather than failing the sign-in."""
+    is dropped rather than failing the sign-in. `terms_version`: the Terms they ticked that they agree to, on the
+    sign-up page; the log-in page has none, and a new account is refused without it."""
     signup_source = _read_signup_source(request)
     if not settings.is_google_login_enabled():
         return _redirect_to_frontend_error(GoogleLoginError.DISABLED)
@@ -97,6 +108,7 @@ async def login_google(
             "guest_id": user["id"] if user and user["user_type"] == UserType.GUEST else None,
             "signup_source": signup_source,
             "language": language if language in UserLanguage else None,
+            "terms_version": _to_terms_version(terms_version),
         }
         # redirect_uri passed explicitly: it must match the registered URI byte for byte, and deriving it
         # from the request breaks behind a TLS-terminating proxy (http vs https).
@@ -122,6 +134,7 @@ async def google_callback(request: Request) -> Response:
             login_state.get("guest_id"),
             login_state.get("signup_source"),
             login_state.get("language"),
+            login_state.get("terms_version"),
         )
     except OAuthError as error:
         expected_code = _EXPECTED_OAUTH_ERRORS.get(error.error)
@@ -132,6 +145,8 @@ async def google_callback(request: Request) -> Response:
         return _redirect_to_frontend_error(GoogleLoginError.EMAIL_NOT_VERIFIED)
     except user_service.GoogleEmailTaken:
         return _redirect_to_frontend_error(GoogleLoginError.EMAIL_TAKEN)
+    except user_service.GoogleTermsNotAccepted:
+        return _redirect_to_frontend_error(GoogleLoginError.TERMS_NOT_ACCEPTED, "register")
     except Exception as error:
         log_http_error(error, request)
         return _redirect_to_frontend_error(GoogleLoginError.INTERNAL_ERROR)
