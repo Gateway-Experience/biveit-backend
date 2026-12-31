@@ -15,7 +15,7 @@
 
 from src.modules.payments.constants import (
     ARE_PRICES_CHARGED,
-    BANK_ACCOUNTS,
+    BANKS,
     DOMAIN_DISCOUNT_TERMS,
     DOMAIN_PRICE_POINTS,
     GRACE_DAYS,
@@ -34,10 +34,12 @@ from src.modules.payments.constants import (
     SubscriptionStatus,
     TargetType,
 )
+from src.modules.payments.repositories.bank_accounts import get_all as get_bank_accounts
 from src.modules.payments.repositories.bank_transactions import find_unmatched as find_unmatched_transfers
 from src.modules.payments.repositories.subscriptions import find as find_subscriptions
 from src.modules.payments.repositories.subscriptions import find_by_targets as find_subscriptions_by_targets
 from src.modules.payments.services.access import get_grace_end, get_project_access, is_in_grace, is_running, to_access
+from src.modules.payments.services.bank_accounts import UnknownBankAccount, activate_bank_account, add_bank_account
 from src.modules.payments.services.catalog import describe_product, get_domain_prices, get_plans, to_domain_offer
 from src.modules.payments.services.checkouts import (
     change_plan,
@@ -49,10 +51,10 @@ from src.modules.payments.services.checkouts import (
     is_sandbox,
 )
 from src.modules.payments.services.payment_requests import (
+    NoBankAccount,
     find_renewable_plan,
     get_transfer,
     request_plan_payment,
-    to_bank_account_key,
 )
 from src.modules.payments.services.polar import ProviderError
 from src.modules.payments.services.polar_purchases import catch_up_purchases
@@ -81,7 +83,7 @@ from src.modules.payments.services.webhooks import handle_webhook
 
 __all__ = [
     "ARE_PRICES_CHARGED",
-    "BANK_ACCOUNTS",
+    "BANKS",
     "DOMAIN_DISCOUNT_TERMS",
     "DOMAIN_PRICE_POINTS",
     "GRACE_DAYS",
@@ -94,6 +96,7 @@ __all__ = [
     "Currency",
     "InvalidPlanPeriod",
     "InvalidSignature",
+    "NoBankAccount",
     "NoPlan",
     "PaymentEvent",
     "Plan",
@@ -106,7 +109,10 @@ __all__ = [
     "SubscriptionStatus",
     "TargetType",
     "TransferNotUnmatched",
+    "UnknownBankAccount",
     "UnknownPaymentRequest",
+    "activate_bank_account",
+    "add_bank_account",
     "assign_transfer",
     "catch_up_purchases",
     "catch_up_transfers",
@@ -121,6 +127,7 @@ __all__ = [
     "find_subscriptions",
     "find_subscriptions_by_targets",
     "find_unmatched_transfers",
+    "get_bank_accounts",
     "get_billing_portal_url",
     "get_domain_prices",
     "get_grace_end",
@@ -139,7 +146,6 @@ __all__ = [
     "request_plan_payment",
     "revoke_subscription",
     "to_access",
-    "to_bank_account_key",
     "to_domain_offer",
     "update_admin_plan",
 ]

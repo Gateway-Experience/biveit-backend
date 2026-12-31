@@ -98,6 +98,7 @@ def launch_world(monkeypatch):
         "failures": [],
         "purchases_open": True,
         "renewable_plan": None,
+        "has_bank_account": True,
         "transfers": [],  # the bank transfers asked for: (provider, plan, the purchase it renews)
     }
 
@@ -130,12 +131,11 @@ def launch_world(monkeypatch):
     async def find_renewable_plan(provider, project_id, now):
         return state["renewable_plan"]
 
-    async def request_plan_payment(provider, user, project, plan, bank_account_key, terms_version, renewed):
+    async def request_plan_payment(provider, user, project, plan, terms_version, renewed):
+        if not state["has_bank_account"]:
+            raise checkouts.payments.NoBankAccount
         state["transfers"] = [*state["transfers"], (provider, plan, renewed and renewed["provider_ref"])]
         return {"code": "BV7K2M9QXA"}
-
-    async def get_active_key():
-        return "vietcombank-8362"
 
     async def create_domain_checkout(user, project, domain, price, discounted, details, terms_version):
         return record_checkout(
@@ -157,7 +157,6 @@ def launch_world(monkeypatch):
         ("request_plan_payment", request_plan_payment),
     ]:
         monkeypatch.setattr(checkouts.payments, name, fake)
-    monkeypatch.setattr(checkouts.bank_accounts, "get_active_key", get_active_key)
     monkeypatch.setattr(checkouts.offers, "quote_domain", quote_domain)
     monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
     monkeypatch.setattr(domain_events, "get_domain_failures", get_domain_failures)
@@ -227,6 +226,9 @@ async def test_a_buyer_shown_vnd_pays_by_transfer_and_is_never_sent_to_polar(lau
         await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="yearly"))
     design = await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="ai_design"))
     assert design == {"product": "plan", "transfer": {"code": "BV7K2M9QXA"}}
+    launch_world["has_bank_account"] = False  # no admin has added one yet: nowhere to transfer to
+    with pytest.raises(checkouts.LaunchRefused, match="VND_NOT_AVAILABLE"):
+        await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="ai_design"))
     launch_world["access"] = _on_the_plan(launch_world)
     with pytest.raises(checkouts.LaunchRefused, match="ALREADY_SUBSCRIBED"):
         await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="yearly"))

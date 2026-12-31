@@ -169,9 +169,6 @@ class ConfigName(StrEnum):
     # "Can't pay by card?" panel), as {whatsapp, zalo, email}. A missing/null one isn't shown; no row at all means
     # the FE falls back to its support email.
     PAYMENT_CONTACTS = "PAYMENT_CONTACTS"
-    # Which of our bank accounts new payment QRs are for: a key of payments.BANK_ACCOUNTS, switched by an admin.
-    # Default payments.DEFAULT_BANK_ACCOUNT_KEY.
-    ACTIVE_BANK_ACCOUNT = "ACTIVE_BANK_ACCOUNT"
     # PUBLIC feature flags, true / false, switched on the admin Features page. Defaults: services/features.FEATURES.
     FEATURE_SHOW_PRICES = "FEATURE_SHOW_PRICES"
     # One per UI language, named FEATURE_LANGUAGE_<code>: the app and the landing page build the name from the code.

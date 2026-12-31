@@ -34,7 +34,7 @@ from src.dto.launch import LaunchCheckoutRequest
 from src.dto.projects import Project
 from src.dto.users import User
 from src.modules import deployments, payments
-from src.services import bank_accounts, features
+from src.services import features
 from src.services.launch import access as launch_access
 from src.services.launch import offers
 
@@ -108,15 +108,11 @@ async def _request_transfer(project: Project, user: User, request: LaunchCheckou
     if not renewable:
         await _check_purchases_open(payments.Currency.VND)
         _check_plan_choice(request, access)
-    return await payments.request_plan_payment(
-        payments.get_payment_provider(user, payments.Currency.VND),
-        user,
-        project,
-        plan,
-        await bank_accounts.get_active_key(),
-        request.terms_version,
-        renewable,
-    )
+    provider = payments.get_payment_provider(user, payments.Currency.VND)
+    try:
+        return await payments.request_plan_payment(provider, user, project, plan, request.terms_version, renewable)
+    except payments.NoBankAccount as error:
+        raise LaunchRefused("VND_NOT_AVAILABLE") from error
 
 
 async def find_renewable_plan(project: Project, user: User, access: dict) -> dict | None:

@@ -4,6 +4,7 @@
 #                         which provider a user pays through; changing a running plan
 #   purchases.py          saving a purchase's row, whichever provider it went through
 #   polar_purchases.py    our rows kept in step with Polar: its webhooks, refreshing a row, catching up what they miss
+#   bank_accounts.py      which of our accounts buyers transfer to, added and switched by admins
 #   payment_requests.py   asking for a bank transfer: its code and QR
 #   sepay_purchases.py    what the transfers that came in have bought: matching them, periods, odd ones
 #   webhooks.py           sends each provider's webhook to its own file

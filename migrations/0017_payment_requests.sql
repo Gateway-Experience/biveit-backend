@@ -3,6 +3,21 @@
 -- (services/sepay_purchases) into `subscriptions`. Neither has a status: a request is open, partly paid or paid by
 -- what came in for it, and it never expires (nobody can stop an old QR from being paid).
 
+-- Our bank accounts, added and switched on the admin page. New QRs are for the active one (one at a time). Never deleted,
+-- and never turned into another account: a QR already out there still means the one it was made for. Each has to be
+-- linked in SePay, and stay so for a while after switching away from it.
+CREATE TABLE IF NOT EXISTS bank_accounts
+(
+    id             BIGSERIAL PRIMARY KEY,
+    bank           varchar(32)  NOT NULL,            -- constants.BANKS
+    account_number varchar(32)  NOT NULL,
+    holder         varchar(100) NOT NULL,            -- as the bank writes it; the buyer sees it
+    is_active      boolean      NOT NULL DEFAULT false,
+    added_by       BIGINT       REFERENCES users (id),
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    UNIQUE (bank, account_number)
+);
+
 -- What we asked someone to pay, one row per payment (a plan's every period is its own). `code` goes in the transfer's
 -- message, and is how a transfer finds its request. `purchase_ref`: which purchase it pays for, named after the first
 -- request's code -- its own for a first payment, the first one's for a renewal. It's subscriptions.provider_ref.
@@ -19,7 +34,8 @@ CREATE TABLE IF NOT EXISTS payment_requests
     plan             varchar(16) NOT NULL,           -- ai_design | specialist | monthly | yearly
     amount           BIGINT      NOT NULL,           -- in VND
     regular_amount   BIGINT,                         -- the price outside the sale it was sold in
-    bank_account_key varchar(64) NOT NULL,           -- which of our accounts it asked to pay to (constants.BANK_ACCOUNTS)
+    bank_account_id  BIGINT      REFERENCES bank_accounts (id), -- which account it asked to pay to; NULL: a test one's
+                                                     -- made-up account (constants.SANDBOX_BANK_ACCOUNT)
     terms_version    varchar(64),                    -- the Terms the buyer agreed to
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );

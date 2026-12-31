@@ -40,7 +40,7 @@ def is_configured(provider: Provider) -> bool:
 
 
 def to_qr_url(bank_account: dict, amount: int, code: str) -> str:
-    """[Pure] The image of a VietQR code that fills in a transfer: to that account (constants.BANK_ACCOUNTS), for that
+    """[Pure] The image of a VietQR code that fills in a transfer: to that account (a bank_accounts row), for that
     amount, with the code as its message."""
     params = {"acc": bank_account["account_number"], "bank": bank_account["bank"], "amount": amount, "des": code}
     return f"{_QR_URL}?{urlencode(params)}"

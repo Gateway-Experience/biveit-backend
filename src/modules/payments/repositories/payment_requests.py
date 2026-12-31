@@ -10,7 +10,7 @@ from src.utils import postgres
 
 _WRITABLE_COLUMNS = [
     "provider", "code", "purchase_ref", "user_id", "target_type", "target_id", "product", "plan", "amount",
-    "regular_amount", "bank_account_key", "terms_version",
+    "regular_amount", "bank_account_id", "terms_version",
 ]  # fmt: skip
 _COLUMNS = f"id, {', '.join(_WRITABLE_COLUMNS)}, created_at"
 

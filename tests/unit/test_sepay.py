@@ -16,14 +16,15 @@ from src.app import create_app
 from src.config import settings
 from src.controllers import payments as payments_controller
 from src.modules import payments
-from src.modules.payments.services import payment_requests, sepay, sepay_purchases
+from src.modules.payments.services import bank_accounts, payment_requests, sepay, sepay_purchases
 from src.services import orders, plan_reminders
+from src.utils.auth import get_current_user
 
 _LIVE = payments.Provider.SEPAY
 _SECRET = "sepay-test-secret"
 _USER = {"id": 7, "username": "anh@example.com", "role": None, "meta": {}, "language": "vi"}
 _PROJECT = {"id": 42, "name": "Cozy"}
-_ACCOUNT = "vietcombank-8362"
+_ACCOUNT = {"id": 1, "bank": "TPBank", "account_number": "0123456789", "holder": "BIVEIT", "is_active": True}
 _MONTHLY = 990_000
 _DAY = timedelta(days=1)
 
@@ -39,7 +40,8 @@ def _raw(ref, amount, content, at, code=None):
 @pytest.fixture
 def bank(monkeypatch):
     """The payment tables, and the bank account SePay watches (`transfers`: what its API lists), in memory."""
-    state = {"requests": [], "kept": [], "subscriptions": {}, "transfers": [], "events": [], "emails": []}
+    state = {"requests": [], "kept": [], "subscriptions": {}, "transfers": [], "events": [], "emails": [],
+             "accounts": {1: _ACCOUNT}}  # fmt: skip
 
     def get_received(request):
         return sum(
@@ -91,6 +93,21 @@ def bank(monkeypatch):
         state["kept"] = [assigned if kept["id"] == transaction_id else kept for kept in state["kept"]]
         return assigned
 
+    async def get_account(account_id):
+        return state["accounts"].get(account_id)
+
+    async def get_active_account():
+        return next((account for account in state["accounts"].values() if account["is_active"]), None)
+
+    async def upsert_account(bank, account_number, holder, added_by):
+        account = {"id": len(state["accounts"]) + 1, "bank": bank, "account_number": account_number, "holder": holder,
+                   "is_active": not state["accounts"]}  # fmt: skip
+        state["accounts"] = {**state["accounts"], account["id"]: account}
+        return account
+
+    async def activate_account(account_id):
+        state["accounts"] = {key: {**row, "is_active": key == account_id} for key, row in state["accounts"].items()}
+
     async def find_subscriptions(criteria, include_deleted=False):
         rows = state["subscriptions"].values()
         return [row for row in rows if all(row.get(key) == value for key, value in criteria.items())]
@@ -129,6 +146,9 @@ def bank(monkeypatch):
                          "find_unpaid_amounts": find_unpaid_amounts}),
         (transactions_repo, {"insert_new": insert_new, "get": get_transaction, "find_by_requests": find_by_requests,
                              "assign": assign}),
+        (payment_requests.bank_accounts_repo, {"get": get_account, "get_active": get_active_account,
+                                               "upsert": upsert_account, "activate": activate_account}),
+        (bank_accounts, {"send_email": send_email}),
         (sepay_purchases.subscriptions_repo, {"find": find_subscriptions, "upsert": upsert}),
         (sepay_purchases.events_repo, {"insert": insert_event, "count": count_events}),
         (sepay, {"find_incoming_transfers": find_incoming_transfers}),
@@ -143,9 +163,7 @@ def bank(monkeypatch):
 
 
 async def _ask(plan="monthly", renewed=None, provider=_LIVE):
-    return await payments.request_plan_payment(
-        provider, _USER, _PROJECT, payments.Plan(plan), _ACCOUNT, "2026-12-19", renewed
-    )
+    return await payments.request_plan_payment(provider, _USER, _PROJECT, payments.Plan(plan), "2026-12-19", renewed)
 
 
 def _transfer_in(bank, amount, content, at, ref=None):
@@ -167,10 +185,10 @@ def _webhook(code, **fields):
 
 async def test_a_request_says_all_it_takes_to_pay_it(bank):
     transfer = await _ask()
-    assert (transfer["amount"], transfer["remaining"], transfer["account_number"]) == (_MONTHLY, _MONTHLY, "9963288362")
+    assert (transfer["amount"], transfer["remaining"], transfer["account_number"]) == (_MONTHLY, _MONTHLY, "0123456789")
     assert sepay_purchases.find_codes(transfer["code"]) == [transfer["code"]]
     assert parse_qs(urlsplit(transfer["qr_url"]).query) == {
-        "acc": ["9963288362"], "bank": ["Vietcombank"], "amount": ["990000"], "des": [transfer["code"]],
+        "acc": ["0123456789"], "bank": ["TPBank"], "amount": ["990000"], "des": [transfer["code"]],
     }  # fmt: skip
 
 
@@ -183,17 +201,16 @@ async def test_asking_again_gives_the_same_code_until_its_paid(bank):
     assert (await _ask())["code"] != first["code"]
 
 
-async def test_a_partly_paid_request_is_finished_even_after_switching_accounts(bank, monkeypatch):
+async def test_a_partly_paid_request_is_finished_even_after_switching_accounts(bank):
     first = await _ask()
     _transfer_in(bank, 400_000, first["code"], datetime.now(UTC))
     assert await payments.catch_up_transfers() == []
-    other = {"bank": "ACB", "account_number": "1", "holder": "BIVEIT"}
-    monkeypatch.setitem(payments.BANK_ACCOUNTS, "acb", other)
-    again = await payments.request_plan_payment(_LIVE, _USER, _PROJECT, payments.Plan.MONTHLY, "acb", "2026-12-19")
-    assert (again["code"], again["remaining"], again["bank"]) == (first["code"], 590_000, "Vietcombank")
+    other = await payments.add_bank_account("ACB", "1", "BIVEIT", 1)
+    await payments.activate_bank_account(other["id"], 1)
+    again = await _ask()
+    assert (again["code"], again["remaining"], again["bank"]) == (first["code"], 590_000, "TPBank")
     # A fresh one asks for the money on the new account.
-    fresh = await payments.request_plan_payment(_LIVE, _USER, _PROJECT, payments.Plan.YEARLY, "acb", "2026-12-19")
-    assert fresh["bank"] == "ACB"
+    assert (await _ask("yearly"))["bank"] == "ACB"
 
 
 async def test_nobody_is_asked_to_pay_where_it_would_go_unnoticed(bank, monkeypatch):
@@ -474,5 +491,58 @@ async def test_we_hear_of_every_overdue_live_site_once_however_it_was_paid(plans
     assert await plan_reminders.alert_overdue_plans(_ENDS_AT + 11 * _DAY) == []  # old news
 
 
-def test_the_request_service_falls_back_to_an_account_we_have():
-    assert payment_requests.to_bank_account_key("closed-long-ago") == _ACCOUNT
+# --- our bank accounts ---
+
+
+async def test_the_first_account_is_used_right_away_and_every_change_is_told(bank):
+    bank["accounts"] = {}
+    with pytest.raises(payments.NoBankAccount):
+        await _ask()
+    first = await payments.add_bank_account("TPBank", "01", "ANH", 1)
+    second = await payments.add_bank_account("ACB", "02", "BIVEIT", 1)
+    assert (await _ask())["bank"] == "TPBank"
+    await payments.activate_bank_account(second["id"], 1)
+    assert (await _ask())["bank"] == "ACB"
+    with pytest.raises(payments.UnknownBankAccount):
+        await payments.activate_bank_account(99, 1)
+    assert first["is_active"] and not second["is_active"]
+    assert [subject for _, subject, _ in bank["emails"]] == [
+        "Bank account added: TPBank 01", "Bank account added: ACB 02", "Bank account switched to: ACB 02",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"bank": "TPBank", "account_number": "0123 456-789", "holder": " le quoc anh "}, 200),
+        ({"bank": "Techcombank", "account_number": "0123456789", "holder": "ANH"}, 422),  # SePay can't link it
+        ({"bank": "TPBank", "account_number": "01&amount=1", "holder": "ANH"}, 422),
+    ],
+)
+def test_an_admin_adds_an_account(monkeypatch, body, status):
+    added = []
+
+    async def add_bank_account(*account):
+        added.append(account)
+
+    async def get_bank_accounts():
+        return [
+            {
+                "id": 1,
+                "bank": "TPBank",
+                "account_number": "0123456789",
+                "holder": "LE QUOC ANH",
+                "is_active": True,
+                "added_by": 1,
+            }
+        ]
+
+    monkeypatch.setattr(payments, "add_bank_account", add_bank_account)
+    monkeypatch.setattr(payments, "get_bank_accounts", get_bank_accounts)
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: {**_USER, "role": "ADMIN"}
+    response = TestClient(app).post("/api/admin/bank-accounts", json=body)
+    assert response.status_code == status
+    assert added == ([("TPBank", "0123456789", "LE QUOC ANH", 7)] if status == 200 else [])
+    if status == 200:
+        assert "TPBank" in response.json()["banks"] and "added_by" not in response.json()["accounts"][0]

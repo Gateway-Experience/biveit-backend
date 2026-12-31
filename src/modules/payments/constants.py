@@ -198,16 +198,13 @@ WEBHOOK_TOLERANCE_SECONDS = 5 * 60
 # --- Paying by bank transfer (SePay) ---
 # What SePay's times are in, and our dates for the people who pay this way.
 VIETNAM_TIMEZONE = ZoneInfo("Asia/Ho_Chi_Minh")
-# Our bank accounts, by a key that payment_requests keep: a QR already out there still means the account it was made
-# for, so never reuse a key or change what's under one -- add another. Which one new QRs use is the admin's pick
-# (ConfigName.ACTIVE_BANK_ACCOUNT), DEFAULT_BANK_ACCOUNT_KEY without one. Each has to be linked in SePay, and stay so for
-# a while after switching away. `bank`: a short_name from https://vietqr.app/banks.json.
-BANK_ACCOUNTS = {
-    "vietcombank-8362": {"bank": "Vietcombank", "account_number": "9963288362", "holder": "HOANG TRAN HA ANH"},
-}
-DEFAULT_BANK_ACCOUNT_KEY = "vietcombank-8362"
+# The banks an account of ours can be at: the ones SePay can link (https://my.sepay.vn/bankaccount/connect), by their
+# short_name in https://vietqr.app/banks.json, which is what a QR needs. The accounts themselves are in bank_accounts.
+BANKS = [
+    "ACB", "BIDV", "KienLongBank", "MBBank", "MSB", "OCB", "Sacombank", "ShinhanBank", "TPBank", "Vietcombank",
+    "VietinBank", "VPBank",
+]  # fmt: skip
 # What test QRs pay to: not a real account on purpose, so that scanning one can't move real money.
-SANDBOX_BANK_ACCOUNT_KEY = "sandbox"
 SANDBOX_BANK_ACCOUNT = {"bank": "Vietcombank", "account_number": "0000000000", "holder": "BIVEIT SANDBOX"}
 
 # A payment code: the prefix, then this many characters, without the ones people mix up when typing (0/O, 1/I). Its shape
