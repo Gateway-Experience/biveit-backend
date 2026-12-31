@@ -7,7 +7,6 @@
 # The domain terms (attached, servable, active) are docs/launchflow.txt's "Domains".
 
 import asyncio
-from datetime import UTC, datetime
 from uuid import UUID
 
 import pydash
@@ -27,7 +26,14 @@ from src.utils.common import spawn
 # How the domain discount works, in words -- for the agent explaining it (checkouts.has_domain_discount is the check).
 _DOMAIN_DISCOUNT_RULE = (
     "With a yearly plan running, one domain bought through us at a discountable price gets its first year free "
-    "(then the normal yearly price). Once per project: a domain that failed to register with the registrar doesn't use it up."
+    "(then the normal yearly price). Once per project: a domain that failed to register with the registrar doesn't use it up. "
+    "Only for a user who pays in usd: we don't sell domains in vnd, so never offer this to a user in Vietnam."
+)
+
+# What the agent is told about domains while only plans can be bought (in vnd).
+_DOMAINS_CLOSED_NOTE = (
+    "We don't sell domains right now, so don't quote a price for one: the user can take a free subdomain of ours, or "
+    "use a domain they own. Plans can be bought."
 )
 
 # What the agent is told instead of the plans while purchases are closed.
@@ -40,7 +46,10 @@ _PURCHASES_CLOSED_NOTE = (
 _PRICES_NOTE = (
     "Prices are before tax: vnd for a user in Vietnam, usd for everyone else -- quote only theirs. The design (ai_design "
     "or specialist) is paid once, when the user is happy with the site, and includes the code. A monthly or yearly plan "
-    "is paid on top of it, only to have us host the site."
+    "is paid on top of it, only to have us host the site. In usd it's paid by card and renews by itself. In vnd it's paid "
+    "by bank transfer (a QR code) and doesn't: we email them before it runs out, and they renew it in the Deploy tab. "
+    "Domains are only sold in usd: with vnd, it's a free subdomain of ours or a domain they own, and the yearly plan has "
+    "no free domain. Can be bought right now in: {currencies}."
 )
 
 # The stages where fulfilment still has something to do -- reading the status then runs it.
@@ -91,10 +100,8 @@ async def get_launch_status(project: Project, user: User) -> dict:
     status = {
         "plans": payments.get_plans(),
         "purchases_open": await checkouts.are_purchases_open(),
-        "purchases_open_by_currency": {
-            currency: await checkouts.are_purchases_open(currency) for currency in payments.Currency
-        },
-        "plan_renewal": await _get_plan_renewal(project, user),
+        "purchases_open_by_currency": await checkouts.get_open_currencies(),
+        "plan_renewal": await _get_plan_renewal(project, user, access),
         **_to_purchases(access),
         "domain": {**pydash.pick(active_domain, "domain", "kind", "activated_at", "servable"), "check": dns_check}
         if active_domain
@@ -120,10 +127,9 @@ async def get_launch_status(project: Project, user: User) -> dict:
     return {**status, "stage": stage}
 
 
-async def _get_plan_renewal(project: Project, user: User) -> dict | None:
+async def _get_plan_renewal(project: Project, user: User, access: dict) -> dict | None:
     """get_launch_status' plan_renewal. [I/O: reads]"""
-    provider = payments.get_payment_provider(user, payments.Currency.VND)
-    renewable = await payments.find_renewable_plan(provider, project["id"], datetime.now(UTC))
+    renewable = await checkouts.find_renewable_plan(project, user, access)
     if not renewable:
         return None
     return {**pydash.pick(renewable, "plan", "ends_at"), "grace_ends_at": payments.get_grace_end(renewable)}
@@ -167,9 +173,11 @@ async def get_plans_overview(project: Project) -> dict:
       this_site       the project's own: {access, plan, one_time, domain_subscription} (get_launch_status' fields)
     Original purpose: the agent's get_plans tool, so it can answer plan questions from the real catalog. [I/O: reads]"""
     access = await launch_access.get_launch_access(project["id"])
-    if not await checkouts.are_purchases_open():
+    open_currencies = [currency for currency, is_open in (await checkouts.get_open_currencies()).items() if is_open]
+    if not open_currencies:
         return {"plans_on_sale": [], "note": _PURCHASES_CLOSED_NOTE, "this_site": _to_purchases(access)}
-    return {"plans_on_sale": payments.get_plans(), "note": _PRICES_NOTE, "this_site": _to_purchases(access)}
+    note = _PRICES_NOTE.format(currencies=", ".join(open_currencies))
+    return {"plans_on_sale": payments.get_plans(), "note": note, "this_site": _to_purchases(access)}
 
 
 async def get_domain_discount(project: Project) -> dict:
@@ -180,7 +188,7 @@ async def get_domain_discount(project: Project) -> dict:
     While purchases are closed, just the `note` saying so. Original purpose: the agent's get_domain_discount tool.
     [I/O: reads]"""
     if not await checkouts.are_purchases_open():
-        return {"note": _PURCHASES_CLOSED_NOTE}
+        return {"note": await _get_domains_closed_note()}
     access = await launch_access.get_launch_access(project["id"])
     return {
         "discount": {
@@ -199,8 +207,13 @@ async def to_agent_domains(domain_offers: list[dict]) -> dict:
         return {"domains": domain_offers}
     return {
         "domains": [pydash.omit(offer, "price_per_year", "prices") for offer in domain_offers],
-        "note": _PURCHASES_CLOSED_NOTE,
+        "note": await _get_domains_closed_note(),
     }
+
+
+async def _get_domains_closed_note() -> str:
+    """Why a domain can't be bought (they're only sold in USD): nothing can, or just domains. [I/O: cached read]"""
+    return _DOMAINS_CLOSED_NOTE if any((await checkouts.get_open_currencies()).values()) else _PURCHASES_CLOSED_NOTE
 
 
 def to_stage(status: dict) -> str:

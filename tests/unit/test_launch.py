@@ -241,12 +241,16 @@ async def test_a_plan_paid_by_transfer_is_renewed_near_its_end_and_in_its_grace_
     launch_world["renewable_plan"] = {"id": 5, "provider_ref": "BVFIRST"}
     running = _on_the_plan(launch_world, "monthly")
     running = {**running, "plan_subscription": {**running["plan_subscription"], "id": 5}}
+    launch_world["purchases_open"] = False  # a card would be charged all the same
     for access in [running, {**running, "plan_subscription": None}]:
         launch_world["access"] = access
         await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="yearly"))
     assert launch_world["transfers"] == [("sepay", "yearly", "BVFIRST")] * 2
-    # Another plan (a card's) took over since: there's nothing to renew.
+    # Another plan (a card's) took over since: there's nothing to renew, and a new one is for when they're open.
     launch_world["access"] = {**running, "plan_subscription": {**running["plan_subscription"], "id": 6}}
+    with pytest.raises(checkouts.LaunchRefused, match="PURCHASES_CLOSED"):
+        await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="yearly"))
+    launch_world["purchases_open"] = True
     with pytest.raises(checkouts.LaunchRefused, match="ALREADY_SUBSCRIBED"):
         await checkouts.start_checkout(_PROJECT, _USER, _request(currency="vnd", plan="yearly"))
 

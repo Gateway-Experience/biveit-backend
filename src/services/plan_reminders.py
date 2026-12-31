@@ -148,7 +148,8 @@ def _render_reminder(language: str, reminder: str, plan: dict, project: Project)
         "ends_on": _to_local_date(plan["ends_at"]),
         "grace_ends_on": _to_local_date(payments.get_grace_end(plan)),
         "price": f"{price:,}".replace(",", "."),
-        "link": f"{settings.frontend_url}/projects/{project['id']}",
+        # ?renew=1: the project page opens the renewal by itself.
+        "link": f"{settings.frontend_url}/projects/{project['id']}?renew=1",
     }
     return {key: text.format(**values) for key, text in template.items()}
 

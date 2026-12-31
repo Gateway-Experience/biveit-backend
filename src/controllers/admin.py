@@ -47,6 +47,7 @@
 #   PUT  /admin/sandbox-mode          {sandbox}: switch their own purchases (payments + domains) to sandbox or back
 #   GET  /admin/features              {features: [{key, group, label, description, enabled}], purchases_open}: the
 #                                     feature flags (services/features), and whether anything can be bought right now
+#                                     in each currency ({usd, vnd})
 #   PUT  /admin/features/{key}        {enabled}: switch one, in effect at once; returns GET's shape. 404 UNKNOWN_FEATURE
 #   GET  /admin/bank-accounts         [{key, bank, account_number, holder, active}]: where payment QRs can ask for money
 #   PUT  /admin/bank-accounts/active  {key}: which one new QRs are for, in effect at once; returns GET's shape. 404
@@ -394,7 +395,7 @@ def _to_sandbox_mode(user: User) -> dict:
 
 
 async def _get_features() -> dict:
-    return {"features": await features.list_features(), "purchases_open": await checkouts.are_purchases_open()}
+    return {"features": await features.list_features(), "purchases_open": await checkouts.get_open_currencies()}
 
 
 @router.get("/admin/features")
