@@ -17,7 +17,7 @@ from scripts import create_polar_products
 from src.app import create_app
 from src.config import settings
 from src.modules import payments
-from src.modules.payments.services import catalog, checkouts, polar, purchases, subscriptions
+from src.modules.payments.services import catalog, checkouts, polar, polar_purchases, purchases, subscriptions
 from src.utils.auth import get_current_user
 
 _NOW = datetime(2026, 10, 28, 12, tzinfo=UTC)
@@ -622,7 +622,7 @@ async def test_one_purchase_that_cant_be_caught_up_doesnt_stop_the_others(stores
         return await find_checkout_orders(provider, checkout_id)
 
     monkeypatch.setattr(polar, "find_checkout_orders", first_one_fails)
-    monkeypatch.setattr(purchases, "log_error", lambda *args, **kwargs: None)
+    monkeypatch.setattr(polar_purchases, "log_error", lambda *args, **kwargs: None)
     [caught_up] = await payments.catch_up_purchases()
     assert caught_up["target_id"] == 43
 

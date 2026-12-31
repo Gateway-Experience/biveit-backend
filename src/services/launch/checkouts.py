@@ -46,10 +46,10 @@ class LaunchRefused(Exception):
         self.details = details or {}
 
 
-async def are_purchases_open() -> bool:
-    """Whether anything can be bought right now: the prices are public (the admin's flag) and they're what Polar
-    really charges. [I/O: cached read]"""
-    return payments.ARE_PRICES_CHARGED and await features.is_enabled(ConfigName.FEATURE_SHOW_PRICES)
+async def are_purchases_open(currency: payments.Currency = payments.Currency.USD) -> bool:
+    """Whether anything can be bought in `currency` right now: the prices are public (the admin's flag) and they're
+    what's really charged. [I/O: cached read]"""
+    return payments.ARE_PRICES_CHARGED[currency] and await features.is_enabled(ConfigName.FEATURE_SHOW_PRICES)
 
 
 async def _check_purchases_open() -> None:

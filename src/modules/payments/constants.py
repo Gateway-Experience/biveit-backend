@@ -17,8 +17,10 @@ class Provider(StrEnum):
     ADMIN = "admin"
 
 
-# The providers that are real payment providers -- the ones with an API to ask about a purchase.
-PAYMENT_PROVIDERS = [Provider.POLAR, Provider.POLAR_SANDBOX]
+# Polar's worlds: the purchases that can be read again from its API.
+POLAR_PROVIDERS = [Provider.POLAR, Provider.POLAR_SANDBOX]
+# Where the money isn't real.
+SANDBOX_PROVIDERS = {Provider.POLAR_SANDBOX}
 
 
 class Product(StrEnum):
@@ -104,12 +106,13 @@ PLANS = {
     Plan.ONE_TIME: {"product": Product.ONE_TIME, "prices": {Currency.USD: 19}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "one-time", "is_on_sale": False},
 }  # fmt: skip
 
-# Whether the products at Polar charge what the site shows. False closes every purchase (services/launch/checkouts.
-# are_purchases_open), whatever the admin's "Show prices" flag says, so nobody is charged an amount they weren't shown.
-# False since the 2026-12 prices (design + plan): the products at Polar are still the old ones. Back to
+# Whether a buyer is really charged what the site shows, by currency. False closes its purchases (services/launch/
+# checkouts.are_purchases_open), whatever the admin's "Show prices" flag says, so nobody is charged an amount they
+# weren't shown. VND: nothing charges it yet (see Currency).
+# USD: False since the 2026-12 prices (design + plan): the products at Polar are still the old ones. Back to
 # True once scripts/create_polar_products.py has made and repriced them, its ids are in PRODUCT_IDS, and a sandbox
 # checkout has been seen charging the right amount.
-ARE_PRICES_CHARGED = False
+ARE_PRICES_CHARGED = {Currency.USD: False, Currency.VND: False}
 
 # What we charge for a domain, per year: the cheapest point at or above what the registrar charges us for a year
 # on average (DOMAIN_BLEND_*). Above the last one, premium, or a TLD that needs more than a year up front: not
@@ -175,7 +178,7 @@ RUNNING_STATUSES = {SubscriptionStatus.TRIALING, SubscriptionStatus.ACTIVE, Subs
 # The statuses of a plan that was in effect and has stopped -- the only ones that get GRACE_DAYS after.
 GRACE_STATUSES = {SubscriptionStatus.ENDED, SubscriptionStatus.CANCELLED}
 
-# The catch-up for missed webhooks (services/purchases.catch_up_purchases): an unsettled purchase we haven't read
+# The catch-up for missed webhooks (services/polar_purchases.catch_up_purchases): an unsettled purchase we haven't read
 # from Polar for this long is read again (webhooks keep busy ones fresh, so only the quiet ones are asked about), and
 # checkouts this recent are looked up if they never got a row.
 PURCHASE_STALE_SECONDS = 24 * 60 * 60

@@ -26,9 +26,6 @@ from src.modules.payments.constants import (
 from src.modules.payments.repositories import subscriptions as subscriptions_repo
 from src.modules.payments.services import polar
 
-# Polar's order statuses that mean money came in (and maybe went back).
-_PAID_ORDER_STATUSES = {"paid", "partially_refunded", "refunded"}
-
 
 class PlanExists(Exception):
     """The project already has a plan (an admin edits or deletes that one instead)."""
@@ -62,25 +59,19 @@ async def refund_latest_payment(subscription: dict, reason: str = "service_disru
 
 
 async def find_payments(subscription: dict) -> list[dict]:
-    """What was paid for a purchase, newest first (see _to_payment): the one-time purchase's own order, or every
+    """What was paid for a purchase, newest first (see polar.to_payment): the one-time purchase's own order, or every
     order of a subscription -- those are Polar's to list, so a recurring one asks it. [I/O]"""
     if subscription["billing"] == Billing.LIFETIME:
         orders = [subscription["snapshot"]]
     else:
         orders = await polar.find_subscription_orders(Provider(subscription["provider"]), subscription["provider_ref"])
-    return [_to_payment(order) for order in orders if order.get("paid") or order.get("status") in _PAID_ORDER_STATUSES]
+    return [polar.to_payment(order) for order in orders if polar.is_order_paid(order)]
 
 
-def _to_payment(order: dict) -> dict:
-    """[Pure] A paid Polar order in whole units of its currency (Polar's are cents): {paid_at, price (before tax), tax,
-    total, refunded (tax included)}."""
-    return {
-        "paid_at": order.get("created_at"),
-        "price": (order.get("net_amount") or 0) / 100,
-        "tax": (order.get("tax_amount") or 0) / 100,
-        "total": (order.get("total_amount") or 0) / 100,
-        "refunded": ((order.get("refunded_amount") or 0) + (order.get("refunded_tax_amount") or 0)) / 100,
-    }
+def get_purchase_terms(subscription: dict) -> dict:
+    """[Pure] What a purchase (its row) was agreed at, whatever its provider: {ordered_at, currency, price (before tax,
+    whole units; per interval when recurring), interval}. None for what its provider didn't say."""
+    return polar.to_purchase_terms(subscription["snapshot"] or {}, subscription["billing"])
 
 
 # --- set by an admin ---

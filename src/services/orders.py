@@ -3,7 +3,7 @@
 # price, tax, promotion and payment method (how it's delivered is the FE's text, by product).
 # One order per purchase (a `subscriptions` row), with its payments under it: one for the design, one per period for a
 # plan or a domain. A plan an admin set by hand was never ordered, so it isn't one.
-# References: modules/payments/services/purchases (where the rows come from).
+# References: modules/payments/services/purchases (where the rows are saved).
 
 import asyncio
 
@@ -45,9 +45,7 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
     - trial_ends_at: until when a domain's free first year runs
     - terms_version: the Terms the buyer agreed to (None before we kept it)
     - payments: [{paid_at, price, tax, total, refunded}], newest first; None when they couldn't be read"""
-    snapshot, recorded = row["snapshot"] or {}, row["custom_data"] or {}
-    is_recurring = row["billing"] == payments.Billing.RECURRING
-    amount = snapshot.get("amount") if is_recurring else snapshot.get("net_amount")
+    terms, recorded = payments.get_purchase_terms(row), row["custom_data"] or {}
     # A plan changed since (monthly -> yearly) isn't the one the recorded price was for.
     is_as_ordered = recorded.get("plan") == row["plan"]
     return {
@@ -59,13 +57,13 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
         "project_id": row["target_id"],
         "project_name": project["name"] if project else None,
         "is_project_open": bool(project and project["is_open"]),
-        "ordered_at": snapshot.get("created_at") or row["created_at"].isoformat(),
+        "ordered_at": terms["ordered_at"] or row["created_at"].isoformat(),
         # Taken away by an admin: over, whatever Polar still says.
         "status": payments.SubscriptionStatus.ENDED if row["deleted_at"] else row["status"],
-        "currency": snapshot.get("currency") or payments.Currency.USD,
-        "price": None if amount is None else amount / 100,
+        "currency": terms["currency"] or payments.Currency.USD,
+        "price": terms["price"],
         "regular_price": recorded.get("regular_price") if is_as_ordered else None,
-        "interval": snapshot.get("recurring_interval") if is_recurring else None,
+        "interval": terms["interval"],
         "renews_at": None if row["deleted_at"] else row["renews_at"],
         "ends_at": row["ends_at"],
         "trial_ends_at": row["trial_ends_at"],

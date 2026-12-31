@@ -356,8 +356,9 @@ async def test_purchases_open_only_once_prices_are_public_and_really_charged(
         return are_prices_shown
 
     monkeypatch.setattr(checkouts.features, "is_enabled", is_enabled)
-    monkeypatch.setattr(checkouts.payments, "ARE_PRICES_CHARGED", are_prices_charged)
+    monkeypatch.setattr(checkouts.payments, "ARE_PRICES_CHARGED", {"usd": are_prices_charged, "vnd": False})
     assert await checkouts.are_purchases_open() is is_open
+    assert not await checkouts.are_purchases_open(checkouts.payments.Currency.VND)
 
 
 async def test_an_unapproved_site_cant_launch(launch_world):

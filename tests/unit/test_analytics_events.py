@@ -125,7 +125,7 @@ async def test_a_payment_is_sent_once_when_it_gets_paid(monkeypatch, captured, p
 
     monkeypatch.setattr(purchases.subscriptions_repo, "find", find)
     monkeypatch.setattr(purchases.subscriptions_repo, "upsert", upsert)
-    await purchases._save_purchase(_purchase(status))
+    await purchases.save_purchase(_purchase(status))
     assert [event for event, _ in captured] == (["payment_succeeded"] if is_sent else [])
     if is_sent:
         ((_, kwargs),) = captured
@@ -147,8 +147,8 @@ async def test_a_payment_event_has_the_same_uuid_however_often_its_sent(monkeypa
 
     monkeypatch.setattr(purchases.subscriptions_repo, "find", find)
     monkeypatch.setattr(purchases.subscriptions_repo, "upsert", upsert)
-    await purchases._save_purchase(_purchase(SubscriptionStatus.ACTIVE))
-    await purchases._save_purchase(_purchase(SubscriptionStatus.ACTIVE))
+    await purchases.save_purchase(_purchase(SubscriptionStatus.ACTIVE))
+    await purchases.save_purchase(_purchase(SubscriptionStatus.ACTIVE))
     first_uuid, second_uuid = [kwargs["uuid"] for _, kwargs in captured]
     assert first_uuid == second_uuid
 
