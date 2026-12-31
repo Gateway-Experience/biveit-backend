@@ -44,7 +44,7 @@ def client(monkeypatch) -> TestClient:
     monkeypatch.setattr(ai_conversations_repo, "get", get_conversation)
     monkeypatch.setattr(projects_repo, "find", find_projects)
 
-    async def are_purchases_open():
+    async def are_purchases_open(currency="usd"):
         return True
 
     monkeypatch.setattr(launch_access, "get_launch_access", get_access)
@@ -208,8 +208,19 @@ def test_the_agent_checks_a_list_of_names_in_one_go(client, monkeypatch):
     assert too_many.status_code == 422
 
 
+def test_while_only_vnd_is_open_the_agent_sells_plans_but_no_domains(client, monkeypatch):
+    async def are_purchases_open(currency="usd"):
+        return currency == "vnd"
+
+    monkeypatch.setattr(checkouts, "are_purchases_open", are_purchases_open)
+    plans = client.post("/api/agent/launch/plans", headers=_session()).json()
+    assert plans["plans_on_sale"] and "bought right now in: vnd" in plans["note"]
+    discount = client.post("/api/agent/launch/domain-discount", headers=_session()).json()
+    assert set(discount) == {"note"} and "Plans can be bought" in discount["note"]
+
+
 def test_no_prices_reach_the_agent_while_purchases_are_closed(client, monkeypatch):
-    async def are_purchases_open():
+    async def are_purchases_open(currency="usd"):
         return False
 
     async def fake_search(query, sandbox):

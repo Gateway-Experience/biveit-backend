@@ -3,9 +3,10 @@
 # price, tax, promotion and payment method (how it's delivered is the FE's text, by product).
 # One order per purchase (a `subscriptions` row), with its payments under it: one for the design, one per period for a
 # plan or a domain. A plan an admin set by hand was never ordered, so it isn't one.
-# References: modules/payments/services/purchases (where the rows come from).
+# References: modules/payments/services/purchases (where the rows are saved).
 
 import asyncio
+from datetime import UTC, datetime
 
 from src.dto.users import User
 from src.modules import payments
@@ -45,9 +46,7 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
     - trial_ends_at: until when a domain's free first year runs
     - terms_version: the Terms the buyer agreed to (None before we kept it)
     - payments: [{paid_at, price, tax, total, refunded}], newest first; None when they couldn't be read"""
-    snapshot, recorded = row["snapshot"] or {}, row["custom_data"] or {}
-    is_recurring = row["billing"] == payments.Billing.RECURRING
-    amount = snapshot.get("amount") if is_recurring else snapshot.get("net_amount")
+    terms, recorded = payments.get_purchase_terms(row), row["custom_data"] or {}
     # A plan changed since (monthly -> yearly) isn't the one the recorded price was for.
     is_as_ordered = recorded.get("plan") == row["plan"]
     return {
@@ -59,16 +58,22 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
         "project_id": row["target_id"],
         "project_name": project["name"] if project else None,
         "is_project_open": bool(project and project["is_open"]),
-        "ordered_at": snapshot.get("created_at") or row["created_at"].isoformat(),
-        # Taken away by an admin: over, whatever Polar still says.
-        "status": payments.SubscriptionStatus.ENDED if row["deleted_at"] else row["status"],
-        "currency": snapshot.get("currency") or payments.Currency.USD,
-        "price": None if amount is None else amount / 100,
+        "ordered_at": terms["ordered_at"] or row["created_at"].isoformat(),
+        "status": _to_status(row),
+        "currency": terms["currency"] or payments.Currency.USD,
+        "price": terms["price"],
         "regular_price": recorded.get("regular_price") if is_as_ordered else None,
-        "interval": snapshot.get("recurring_interval") if is_recurring else None,
+        "interval": terms["interval"],
         "renews_at": None if row["deleted_at"] else row["renews_at"],
         "ends_at": row["ends_at"],
         "trial_ends_at": row["trial_ends_at"],
         "terms_version": recorded.get("terms_version"),
         "payments": order_payments,
     }
+
+
+def _to_status(row: dict) -> str:
+    """[Pure-ish] Where an order stands now. Over, whatever its row says: one an admin took away, and one paid by
+    transfer that has run out (nobody writes that down, see payments.is_running)."""
+    has_run_out = row["provider"] in payments.SEPAY_PROVIDERS and not payments.is_running(row, datetime.now(UTC))
+    return payments.SubscriptionStatus.ENDED if row["deleted_at"] or has_run_out else row["status"]

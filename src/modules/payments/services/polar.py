@@ -11,7 +11,7 @@
 #   base64 HMAC-SHA256 of "<id>.<timestamp>.<raw body>" keyed with the secret's base64 part (after "whsec_").
 # - A subscription cancelled at period end stays `active` with cancel_at_period_end set, until it ends (`canceled`).
 #   Revoking (DELETE) ends it now; neither refunds anything -- refunds are per order.
-# References: services/webhooks.py (what reads the objects).
+# References: services/polar_purchases.py (what reads the objects).
 
 import base64
 import hashlib
@@ -22,7 +22,7 @@ from typing import Any
 import pydash
 
 from src.config import settings
-from src.modules.payments.constants import WEBHOOK_TOLERANCE_SECONDS, Provider, SubscriptionStatus
+from src.modules.payments.constants import WEBHOOK_TOLERANCE_SECONDS, Billing, Provider, SubscriptionStatus
 from src.utils import http
 
 _API_URLS = {Provider.POLAR: "https://api.polar.sh/v1", Provider.POLAR_SANDBOX: "https://sandbox-api.polar.sh/v1"}
@@ -56,6 +56,9 @@ _SUBSCRIPTION_STATUSES = {
     "paused": SubscriptionStatus.ENDED,
     "incomplete_expired": SubscriptionStatus.ENDED,
 }
+
+# Their order statuses that mean money came in (and maybe went back).
+_PAID_ORDER_STATUSES = {"paid", "partially_refunded", "refunded"}
 
 
 class ProviderError(Exception):
@@ -166,6 +169,37 @@ def to_subscription_status(subscription: dict) -> SubscriptionStatus:
     if status is None:
         raise ValueError(f"unknown polar subscription status: {subscription['status']}")
     return status
+
+
+def is_order_paid(order: dict) -> bool:
+    """[Pure] Whether money came in for an order, even if it went back since."""
+    return bool(order.get("paid")) or order.get("status") in _PAID_ORDER_STATUSES
+
+
+def to_payment(order: dict) -> dict:
+    """[Pure] A paid order as a payment of ours, in whole units of its currency (Polar's are cents): {paid_at, price
+    (before tax), tax, total, refunded (tax included)}."""
+    return {
+        "paid_at": order.get("created_at"),
+        "price": (order.get("net_amount") or 0) / 100,
+        "tax": (order.get("tax_amount") or 0) / 100,
+        "total": (order.get("total_amount") or 0) / 100,
+        "refunded": ((order.get("refunded_amount") or 0) + (order.get("refunded_tax_amount") or 0)) / 100,
+    }
+
+
+def to_purchase_terms(snapshot: dict, billing: Billing) -> dict:
+    """[Pure] What a purchase was agreed at, from its Polar object (a subscription when recurring, else an order):
+    {ordered_at, currency, price (before tax, whole units; per interval when recurring), interval}. None for what
+    Polar didn't say."""
+    is_recurring = billing == Billing.RECURRING
+    amount = snapshot.get("amount") if is_recurring else snapshot.get("net_amount")
+    return {
+        "ordered_at": snapshot.get("created_at"),
+        "currency": snapshot.get("currency"),
+        "price": None if amount is None else amount / 100,
+        "interval": snapshot.get("recurring_interval") if is_recurring else None,
+    }
 
 
 def is_signature_valid(provider: Provider, raw_body: bytes, headers: dict[str, str], now: float | None = None) -> bool:

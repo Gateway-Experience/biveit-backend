@@ -27,6 +27,7 @@ dependencies = [
     "psutil>=7.2.2",
     "dnspython>=2.8",
     "posthog>=7.83.1",
+    "python-dateutil>=2.9.0",
 ]
 
 # The session runner (its own repo, a sibling checkout): the backend starts it, and takes the protocol between

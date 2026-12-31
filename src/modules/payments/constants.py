@@ -3,6 +3,7 @@
 # Polar as a product: the provider charges ITS price, these are what we show -- keep the two in step.
 
 from enum import StrEnum
+from zoneinfo import ZoneInfo
 
 
 class Provider(StrEnum):
@@ -12,13 +13,20 @@ class Provider(StrEnum):
 
     POLAR = "polar"  # live
     POLAR_SANDBOX = "polar_sandbox"
+    # Bank transfers by QR, in VND: SePay tells us what reached our account. Test mode is its sandbox.
+    SEPAY = "sepay"
+    SEPAY_SANDBOX = "sepay_sandbox"
     # Set by hand by an admin (the admin project page): no payment and nothing at any provider behind it. Counts for
     # access like any other row; only the code that calls a provider leaves it out.
     ADMIN = "admin"
 
 
-# The providers that are real payment providers -- the ones with an API to ask about a purchase.
-PAYMENT_PROVIDERS = [Provider.POLAR, Provider.POLAR_SANDBOX]
+# Polar's worlds: the purchases that can be read again from its API.
+POLAR_PROVIDERS = [Provider.POLAR, Provider.POLAR_SANDBOX]
+# Where the money isn't real.
+SANDBOX_PROVIDERS = {Provider.POLAR_SANDBOX, Provider.SEPAY_SANDBOX}
+# SePay's worlds: purchases worked out from the transfers that came in (services/sepay_purchases).
+SEPAY_PROVIDERS = [Provider.SEPAY, Provider.SEPAY_SANDBOX]
 
 
 class Product(StrEnum):
@@ -60,6 +68,8 @@ class PaymentEvent(StrEnum):
 
     CHECKOUT_CREATED = "payment.checkout_created"  # a checkout we opened at the provider; its id is the checkout_id
     WEBHOOK = "payment.webhook"  # a provider webhook, raw (as it came, signature checked)
+    REMINDER_SENT = "payment.reminder_sent"  # an email saying a plan paid by hand is due (services/plan_reminders)
+    OVERDUE_ALERTED = "payment.overdue_alerted"  # we were told a plan is past its grace period
 
 
 class ProviderObject(StrEnum):
@@ -71,8 +81,7 @@ class ProviderObject(StrEnum):
 
 class Currency(StrEnum):
     """What a buyer's prices are in: VND in Vietnam, USD everywhere else (the FE says which, by the device's time zone).
-    Polar only charges the USD ones. VND is to be paid by a domestic method (a QR code...), which isn't built yet:
-    until then services/launch/checkouts refuses a VND purchase."""
+    Polar only charges the USD ones; VND is paid by bank transfer (SePay)."""
 
     USD = "usd"
     VND = "vnd"
@@ -105,12 +114,14 @@ PLANS = {
     Plan.ONE_TIME: {"product": Product.ONE_TIME, "prices": {Currency.USD: 19}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "one-time", "is_on_sale": False},
 }  # fmt: skip
 
-# Whether the products at Polar charge what the site shows. False closes every purchase (services/launch/checkouts.
-# are_purchases_open), whatever the admin's "Show prices" flag says, so nobody is charged an amount they weren't shown.
-# False since the 2026-12 prices (design + plan): the products at Polar are still the old ones. Back to
+# Whether a buyer is really charged what the site shows, by currency. False closes its purchases (services/launch/
+# checkouts.are_purchases_open), whatever the admin's "Show prices" flag says, so nobody is charged an amount they
+# weren't shown.
+# VND: False until a transfer has been seen going all the way through (SePay's Test mode, then a real one).
+# USD: False since the 2026-12 prices (design + plan): the products at Polar are still the old ones. Back to
 # True once scripts/create_polar_products.py has made and repriced them, its ids are in PRODUCT_IDS, and a sandbox
 # checkout has been seen charging the right amount.
-ARE_PRICES_CHARGED = False
+ARE_PRICES_CHARGED = {Currency.USD: False, Currency.VND: False}
 
 # What we charge for a domain, per year: the cheapest point at or above what the registrar charges us for a year
 # on average (DOMAIN_BLEND_*). Above the last one, premium, or a TLD that needs more than a year up front: not
@@ -176,7 +187,7 @@ RUNNING_STATUSES = {SubscriptionStatus.TRIALING, SubscriptionStatus.ACTIVE, Subs
 # The statuses of a plan that was in effect and has stopped -- the only ones that get GRACE_DAYS after.
 GRACE_STATUSES = {SubscriptionStatus.ENDED, SubscriptionStatus.CANCELLED}
 
-# The catch-up for missed webhooks (services/purchases.catch_up_purchases): an unsettled purchase we haven't read
+# The catch-up for missed webhooks (services/polar_purchases.catch_up_purchases): an unsettled purchase we haven't read
 # from Polar for this long is read again (webhooks keep busy ones fresh, so only the quiet ones are asked about), and
 # checkouts this recent are looked up if they never got a row.
 PURCHASE_STALE_SECONDS = 24 * 60 * 60
@@ -184,3 +195,28 @@ CHECKOUT_CATCH_UP_DAYS = 3
 
 # A webhook whose timestamp is further than this from now is refused (Standard Webhooks' replay protection).
 WEBHOOK_TOLERANCE_SECONDS = 5 * 60
+
+# --- Paying by bank transfer (SePay) ---
+# What SePay's times are in, and our dates for the people who pay this way.
+VIETNAM_TIMEZONE = ZoneInfo("Asia/Ho_Chi_Minh")
+# The banks an account of ours can be at: the ones SePay can link (https://my.sepay.vn/bankaccount/connect), by their
+# short_name in https://vietqr.app/banks.json, which is what a QR needs. The accounts themselves are in bank_accounts.
+BANKS = [
+    "ACB", "BIDV", "KienLongBank", "MBBank", "MSB", "OCB", "Sacombank", "ShinhanBank", "TPBank", "Vietcombank",
+    "VietinBank", "VPBank",
+]  # fmt: skip
+# What test QRs pay to: not a real account on purpose, so that scanning one can't move real money.
+SANDBOX_BANK_ACCOUNT = {"bank": "Vietcombank", "account_number": "0000000000", "holder": "BIVEIT SANDBOX"}
+
+# A payment code: the prefix, then this many characters, without the ones people mix up when typing (0/O, 1/I). Its shape
+# is also set in SePay's dashboard: change both.
+PAYMENT_CODE_PREFIX = "BV"
+PAYMENT_CODE_LENGTH = 8
+PAYMENT_CODE_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+# A plan paid by transfer can be renewed from this long before it runs out.
+RENEWAL_WINDOW_DAYS = 14
+# How far back each catch-up lists the transfers.
+TRANSFER_CATCH_UP_DAYS = 7
+# A transfer without a code is taken for a payment of ours when it's exactly what a request this recent still asks.
+UNPAID_REQUEST_DAYS = 30

@@ -5,7 +5,7 @@
 # product, plan / domain}) and `origin` -- the provider copies it onto the subscription / order the checkout makes, so
 # those point back at the checkout that started them. `origin` is which deployment of ours opened it: one Polar
 # sandbox can serve prod (admins testing) and dev boxes at once, and each must only take in its own purchases.
-# In USD only: that's all Polar charges for us (a buyer in Vietnam pays in VND, not through here).
+# In USD only: that's all Polar charges for us (a buyer in Vietnam pays in VND, see payment_requests.py).
 # Also: which provider a user pays through (get_payment_provider), and changing a running plan.
 
 import pydash
@@ -31,8 +31,11 @@ def is_sandbox(user: User) -> bool:
     return settings.sandbox_mode
 
 
-def get_payment_provider(user: User) -> Provider:
-    """[Pure-ish] Where this user pays: Polar's sandbox in sandbox mode (is_sandbox), else live Polar."""
+def get_payment_provider(user: User, currency: Currency = Currency.USD) -> Provider:
+    """[Pure-ish] Where this user pays in that currency: SePay (a bank transfer) for VND, else Polar -- its sandbox in
+    sandbox mode (is_sandbox)."""
+    if currency == Currency.VND:
+        return Provider.SEPAY_SANDBOX if is_sandbox(user) else Provider.SEPAY
     return Provider.POLAR_SANDBOX if is_sandbox(user) else Provider.POLAR
 
 

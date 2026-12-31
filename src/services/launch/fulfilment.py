@@ -119,7 +119,7 @@ async def _ensure_purchased_domain(project: Project, subscription: dict) -> None
     if checkout is None:
         raise ValueError(f"no checkout recorded for domain subscription {subscription_ref}")
     # The domain lives in the same world as the money that paid for it: a sandbox payment, the registrar's sandbox.
-    sandbox = subscription["provider"] == payments.Provider.POLAR_SANDBOX
+    sandbox = subscription["provider"] in payments.SANDBOX_PROVIDERS
     try:
         await _ensure_registered(project, domain, sandbox, checkout, subscription_ref)
     except DomainUnavailable:

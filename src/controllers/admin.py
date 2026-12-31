@@ -47,7 +47,17 @@
 #   PUT  /admin/sandbox-mode          {sandbox}: switch their own purchases (payments + domains) to sandbox or back
 #   GET  /admin/features              {features: [{key, group, label, description, enabled}], purchases_open}: the
 #                                     feature flags (services/features), and whether anything can be bought right now
+#                                     in each currency ({usd, vnd})
 #   PUT  /admin/features/{key}        {enabled}: switch one, in effect at once; returns GET's shape. 404 UNKNOWN_FEATURE
+#   GET  /admin/bank-accounts         {accounts: [{id, bank, account_number, holder, is_active}], banks (the ones an
+#                                     account can be at)}: where payment QRs ask for the money
+#   POST /admin/bank-accounts         {bank, account_number, holder}: add one (one we have gets that holder's name);
+#                                     returns GET's shape
+#   POST /admin/bank-accounts/{id}/activate  new QRs are for this one, in effect at once; returns GET's shape. 404
+#                                     UNKNOWN_BANK_ACCOUNT. Both email our inboxes
+#   GET  /admin/bank-transactions/unmatched   transfers that are probably for us, but without a code we know
+#   POST /admin/bank-transactions/{id}/assign {code}: which payment request one pays. 404 PAYMENT_REQUEST_NOT_FOUND, 409
+#                                     TRANSFER_NOT_UNMATCHED
 #   GET  /admin/ai-usage?since=&until=   what the agents cost in [since, until) (ISO datetimes): {total_usd, users,
 #                                     projects} (services/agent/usage.get_cost_report)
 #   GET  /admin/ai-usage/projects/{id}?since=&until=  that project's cost per hour / day: {bucket, points}
@@ -69,6 +79,7 @@ from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT, UserType
 from src.controllers.conversations import to_file_response
 from src.dto.ai_conversations import AiMessage
 from src.dto.features import SetFeatureRequest
+from src.dto.payments import AddBankAccountRequest, AssignBankTransactionRequest
 from src.dto.projects import Project, ProjectPlanRequest, SetDomainsRequest
 from src.dto.users import SetSandboxModeRequest, User
 from src.modules import deployments, payments
@@ -387,7 +398,7 @@ def _to_sandbox_mode(user: User) -> dict:
 
 
 async def _get_features() -> dict:
-    return {"features": await features.list_features(), "purchases_open": await checkouts.are_purchases_open()}
+    return {"features": await features.list_features(), "purchases_open": await checkouts.get_open_currencies()}
 
 
 @router.get("/admin/features")
@@ -408,6 +419,79 @@ async def set_feature(
         return await _get_features()
     except features.UnknownFeature as error:
         raise HTTPException(status_code=404, detail="UNKNOWN_FEATURE") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+async def _get_bank_accounts() -> dict:
+    fields = ["id", "bank", "account_number", "holder", "is_active"]
+    return {
+        "accounts": [pydash.pick(account, *fields) for account in await payments.get_bank_accounts()],
+        "banks": payments.BANKS,
+    }
+
+
+@router.get("/admin/bank-accounts")
+async def list_bank_accounts(request: Request) -> dict:
+    try:
+        return await _get_bank_accounts()
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/bank-accounts")
+async def add_bank_account(body: AddBankAccountRequest, request: Request, admin: User = Depends(require_admin)) -> dict:
+    try:
+        await payments.add_bank_account(body.bank, body.account_number, body.holder, admin["id"])
+        return await _get_bank_accounts()
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/bank-accounts/{account_id}/activate")
+async def activate_bank_account(account_id: int, request: Request, admin: User = Depends(require_admin)) -> dict:
+    try:
+        await payments.activate_bank_account(account_id, admin["id"])
+        return await _get_bank_accounts()
+    except payments.UnknownBankAccount as error:
+        raise HTTPException(status_code=404, detail="UNKNOWN_BANK_ACCOUNT") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+_TRANSFER_FIELDS = ["id", "provider", "provider_ref", "amount", "content", "transferred_at"]
+
+
+@router.get("/admin/bank-transactions/unmatched")
+async def list_unmatched_transfers(request: Request) -> list[dict]:
+    try:
+        return [pydash.pick(row, *_TRANSFER_FIELDS) for row in await payments.find_unmatched_transfers()]
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/bank-transactions/{transaction_id}/assign")
+async def assign_transfer(
+    transaction_id: int,
+    body: AssignBankTransactionRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    admin: User = Depends(require_admin),
+) -> dict:
+    try:
+        purchase = await payments.assign_transfer(transaction_id, body.code, admin["id"])
+        if purchase:
+            background_tasks.add_task(fulfilment.fulfil, purchase["target_id"])
+        return {"is_paid": bool(purchase)}
+    except payments.UnknownPaymentRequest as error:
+        raise HTTPException(status_code=404, detail="PAYMENT_REQUEST_NOT_FOUND") from error
+    except payments.TransferNotUnmatched as error:
+        raise HTTPException(status_code=409, detail="TRANSFER_NOT_UNMATCHED") from error
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error

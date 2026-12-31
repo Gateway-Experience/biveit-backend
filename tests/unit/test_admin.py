@@ -67,8 +67,8 @@ def services(monkeypatch):
     async def list_features():
         return [{"key": "FEATURE_SHOW_PRICES", "enabled": False}]
 
-    async def are_purchases_open():
-        return False
+    async def are_purchases_open(currency="usd"):
+        return currency == "vnd"
 
     monkeypatch.setattr(admin.features, "list_features", list_features)
     monkeypatch.setattr(admin.checkouts, "are_purchases_open", are_purchases_open)
@@ -145,7 +145,7 @@ def test_switching_a_feature(services, monkeypatch):
     client = _client_as(_ADMIN)
     assert client.put(path, json={"enabled": True}).json() == {
         "features": [{"key": "FEATURE_SHOW_PRICES", "enabled": False}],
-        "purchases_open": False,
+        "purchases_open": {"usd": False, "vnd": True},
     }
     assert client.put("/api/admin/features/NOPE", json={"enabled": True}).status_code == 404
     assert client.put(path, json={"enabled": "yes"}).status_code == 422

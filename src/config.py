@@ -205,6 +205,13 @@ class Settings(BaseSettings):
     polar_webhook_secret: str = ""
     polar_sandbox_access_token: str = ""
     polar_sandbox_webhook_secret: str = ""
+
+    # SePay, bank transfers in VND (modules/payments/services/sepay): live, and its Test mode. Each has its own API token
+    # and webhook secret (the webhook set to HMAC-SHA256). Leave the live pair empty off prod.
+    sepay_api_token: str = ""
+    sepay_webhook_secret: str = ""
+    sepay_sandbox_api_token: str = ""
+    sepay_sandbox_webhook_secret: str = ""
     # The server's public IPv4 -- what a domain bought through us gets its A record pointed at, and what a user's
     # own domain must point at to be served (the launch flow, modules/deployments).
     server_public_ip: str = ""
