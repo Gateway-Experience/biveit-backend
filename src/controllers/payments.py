@@ -1,7 +1,9 @@
-# Intentions: the payment provider's side of payments (modules/payments) -- Polar's webhooks, one endpoint per Polar
+# Intentions: the payment provider's side of payments (modules/payments) -- its webhooks, one endpoint per provider
 # world, so the path says which one sent it (and so which secret checks it and which API it's re-fetched from):
 #   POST /payments/webhook            live Polar
 #   POST /payments/webhook/sandbox    the Polar sandbox
+#   POST /payments/webhook/sepay            SePay, bank transfers. Signed too (X-SePay-Signature); it wants exactly
+#   POST /payments/webhook/sepay/sandbox    {"success": true} back. The second one is its Test mode
 # Signed (Standard Webhooks headers), no login. 401 on a bad signature; 200 once taken in (the project it's about is
 # then fulfilled -- services/launch/fulfilment); 500 makes Polar retry.
 # And for the signed-in user:
@@ -42,6 +44,18 @@ async def receive_webhook(request: Request) -> dict:
 @router.post("/payments/webhook/sandbox")
 async def receive_sandbox_webhook(request: Request) -> dict:
     return await _receive_webhook(payments.Provider.POLAR_SANDBOX, request)
+
+
+@router.post("/payments/webhook/sepay")
+async def receive_sepay_webhook(request: Request) -> dict:
+    await _receive_webhook(payments.Provider.SEPAY, request)
+    return {"success": True}
+
+
+@router.post("/payments/webhook/sepay/sandbox")
+async def receive_sepay_sandbox_webhook(request: Request) -> dict:
+    await _receive_webhook(payments.Provider.SEPAY_SANDBOX, request)
+    return {"success": True}
 
 
 @router.get("/me/orders")

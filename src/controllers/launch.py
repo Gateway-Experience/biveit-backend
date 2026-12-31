@@ -13,7 +13,10 @@
 #   POST /projects/{id}/launch/subdomain          (auth)  {slug}: pick <slug>.<PROD_DOMAIN> as the site's subdomain
 #                                                         (no plan needed; replaces the one it had) -> {domain}
 #   POST /projects/{id}/launch/checkout           (auth)  {plan} or {domain, registrant} (after a plan) ->
-#                                                         {product, url}: one thing to pay for
+#                                                         {product, url}: one thing to pay for -- or, with currency
+#                                                         vnd, {product, transfer}: the QR of a bank transfer
+#   GET  /projects/{id}/launch/transfers/{code}   (auth)  that transfer as it stands: {amount, received, remaining,
+#                                                         qr_url...}, to poll while they pay. 404 TRANSFER_NOT_FOUND
 #   POST /projects/{id}/launch/plan/upgrade       (auth)  the running monthly plan -> yearly (no checkout page)
 #   DELETE /projects/{id}/launch/domains/{domain}  (auth)  take one of its domains off (a typo, say) -> {ok}. 409
 #                                                         DOMAIN_ACTIVE (switch away first), DOMAIN_PURCHASED (bought
@@ -198,6 +201,20 @@ async def start_checkout(
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.get("/projects/{project_id}/launch/transfers/{code}")
+async def get_transfer(project_id: int, code: str, request: Request, user: User = Depends(get_current_user)) -> dict:
+    try:
+        transfer = await payments.get_transfer((await _get_owned_project(project_id, user))["id"], code)
+    except HTTPException:
+        raise
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+    if transfer is None:
+        raise HTTPException(status_code=404, detail="TRANSFER_NOT_FOUND")
+    return transfer
 
 
 @router.post("/projects/{project_id}/launch/plan/upgrade", response_model=None)

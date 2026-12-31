@@ -51,7 +51,7 @@ class LaunchCheckoutRequest(BaseModel):
     """POST /projects/{id}/launch/checkout body: ONE thing to pay for -- a `plan` (the design, or a hosting plan once
     the design is paid for), or, with a plan running, a `domain` to buy (with its `registrant`). The provider has no
     cart, so buying several is several checkouts: the design, then the plan, then the domain. `currency`: the one the
-    prices were shown in (VND isn't paid through this: it's refused). `terms_version`: the Terms, and the policies that
+    prices were shown in (vnd: paid by bank transfer, plans only). `terms_version`: the Terms, and the policies that
     go with them, the buyer ticked that they agree to; kept with the purchase."""
 
     model_config = {"extra": "forbid"}

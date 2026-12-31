@@ -15,6 +15,7 @@ import pydash
 
 from src.modules.payments.constants import (
     PLANS,
+    SEPAY_PROVIDERS,
     Billing,
     Plan,
     Product,
@@ -60,7 +61,10 @@ async def refund_latest_payment(subscription: dict, reason: str = "service_disru
 
 async def find_payments(subscription: dict) -> list[dict]:
     """What was paid for a purchase, newest first (see polar.to_payment): the one-time purchase's own order, or every
-    order of a subscription -- those are Polar's to list, so a recurring one asks it. [I/O]"""
+    order of a subscription -- those are Polar's to list, so a recurring one asks it. One paid by transfer has them on
+    its row. [I/O]"""
+    if subscription["provider"] in SEPAY_PROVIDERS:
+        return subscription["snapshot"]["payments"]
     if subscription["billing"] == Billing.LIFETIME:
         orders = [subscription["snapshot"]]
     else:
@@ -71,6 +75,8 @@ async def find_payments(subscription: dict) -> list[dict]:
 def get_purchase_terms(subscription: dict) -> dict:
     """[Pure] What a purchase (its row) was agreed at, whatever its provider: {ordered_at, currency, price (before tax,
     whole units; per interval when recurring), interval}. None for what its provider didn't say."""
+    if subscription["provider"] in SEPAY_PROVIDERS:
+        return pydash.pick(subscription["snapshot"], "ordered_at", "currency", "price", "interval")
     return polar.to_purchase_terms(subscription["snapshot"] or {}, subscription["billing"])
 
 

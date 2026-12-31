@@ -7,6 +7,7 @@
 # The domain terms (attached, servable, active) are docs/launchflow.txt's "Domains".
 
 import asyncio
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pydash
@@ -50,10 +51,13 @@ async def get_launch_status(project: Project, user: User) -> dict:
     """The project's launch, everything the FE needs:
     stage            to_stage's
     plans            what can be bought (payments.get_plans)
-    purchases_open   whether any of it can be bought right now (checkouts.are_purchases_open)
+    purchases_open   whether any of it can be bought in USD right now (checkouts.are_purchases_open)
+    purchases_open_by_currency  {usd, vnd}: the same, for each
     access           {can_download, can_edit, can_host, has_had_plan, edit_until}
     plan             the running plan {plan, status, currency, renews_at, ends_at} | None (none in a grace period: the
                      plan's over, hosting just hasn't stopped yet)
+    plan_renewal     {plan, ends_at, grace_ends_at} when a plan paid by bank transfer can be paid for its next period now
+                     (checkout with currency vnd), in its grace period too | None
     one_time         the design, once paid for {plan (ai_design | specialist), paid_at} | None
     domain_subscription  the running domain {domain, status, renews_at, trial_ends_at} | None
     domain           the active domain {domain, kind, activated_at, servable, check (a user's own:
@@ -87,6 +91,10 @@ async def get_launch_status(project: Project, user: User) -> dict:
     status = {
         "plans": payments.get_plans(),
         "purchases_open": await checkouts.are_purchases_open(),
+        "purchases_open_by_currency": {
+            currency: await checkouts.are_purchases_open(currency) for currency in payments.Currency
+        },
+        "plan_renewal": await _get_plan_renewal(project, user),
         **_to_purchases(access),
         "domain": {**pydash.pick(active_domain, "domain", "kind", "activated_at", "servable"), "check": dns_check}
         if active_domain
@@ -110,6 +118,15 @@ async def get_launch_status(project: Project, user: User) -> dict:
     if access["can_host"] and stage in _PENDING_STAGES:
         spawn(fulfilment.fulfil(project["id"]))
     return {**status, "stage": stage}
+
+
+async def _get_plan_renewal(project: Project, user: User) -> dict | None:
+    """get_launch_status' plan_renewal. [I/O: reads]"""
+    provider = payments.get_payment_provider(user, payments.Currency.VND)
+    renewable = await payments.find_renewable_plan(provider, project["id"], datetime.now(UTC))
+    if not renewable:
+        return None
+    return {**pydash.pick(renewable, "plan", "ends_at"), "grace_ends_at": payments.get_grace_end(renewable)}
 
 
 def _to_purchases(access: dict) -> dict:

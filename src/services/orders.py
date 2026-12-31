@@ -6,6 +6,7 @@
 # References: modules/payments/services/purchases (where the rows are saved).
 
 import asyncio
+from datetime import UTC, datetime
 
 from src.dto.users import User
 from src.modules import payments
@@ -58,8 +59,7 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
         "project_name": project["name"] if project else None,
         "is_project_open": bool(project and project["is_open"]),
         "ordered_at": terms["ordered_at"] or row["created_at"].isoformat(),
-        # Taken away by an admin: over, whatever Polar still says.
-        "status": payments.SubscriptionStatus.ENDED if row["deleted_at"] else row["status"],
+        "status": _to_status(row),
         "currency": terms["currency"] or payments.Currency.USD,
         "price": terms["price"],
         "regular_price": recorded.get("regular_price") if is_as_ordered else None,
@@ -70,3 +70,10 @@ def to_order(row: dict, project: dict | None, order_payments: list[dict] | None)
         "terms_version": recorded.get("terms_version"),
         "payments": order_payments,
     }
+
+
+def _to_status(row: dict) -> str:
+    """[Pure-ish] Where an order stands now. Over, whatever its row says: one an admin took away, and one paid by
+    transfer that has run out (nobody writes that down, see payments.is_running)."""
+    has_run_out = row["provider"] in payments.SEPAY_PROVIDERS and not payments.is_running(row, datetime.now(UTC))
+    return payments.SubscriptionStatus.ENDED if row["deleted_at"] or has_run_out else row["status"]

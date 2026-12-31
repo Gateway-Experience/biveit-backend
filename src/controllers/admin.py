@@ -48,6 +48,12 @@
 #   GET  /admin/features              {features: [{key, group, label, description, enabled}], purchases_open}: the
 #                                     feature flags (services/features), and whether anything can be bought right now
 #   PUT  /admin/features/{key}        {enabled}: switch one, in effect at once; returns GET's shape. 404 UNKNOWN_FEATURE
+#   GET  /admin/bank-accounts         [{key, bank, account_number, holder, active}]: where payment QRs can ask for money
+#   PUT  /admin/bank-accounts/active  {key}: which one new QRs are for, in effect at once; returns GET's shape. 404
+#                                     UNKNOWN_BANK_ACCOUNT
+#   GET  /admin/bank-transactions/unmatched   transfers that are probably for us, but without a code we know
+#   POST /admin/bank-transactions/{id}/assign {code}: which payment request one pays. 404 PAYMENT_REQUEST_NOT_FOUND, 409
+#                                     TRANSFER_NOT_UNMATCHED
 #   GET  /admin/ai-usage?since=&until=   what the agents cost in [since, until) (ISO datetimes): {total_usd, users,
 #                                     projects} (services/agent/usage.get_cost_report)
 #   GET  /admin/ai-usage/projects/{id}?since=&until=  that project's cost per hour / day: {bucket, points}
@@ -69,6 +75,7 @@ from src.constants import ADMIN_SUPPORT_REQUESTS_LIST_LIMIT, UserType
 from src.controllers.conversations import to_file_response
 from src.dto.ai_conversations import AiMessage
 from src.dto.features import SetFeatureRequest
+from src.dto.payments import AssignBankTransactionRequest, SetBankAccountRequest
 from src.dto.projects import Project, ProjectPlanRequest, SetDomainsRequest
 from src.dto.users import SetSandboxModeRequest, User
 from src.modules import deployments, payments
@@ -77,7 +84,7 @@ from src.repositories import ai_messages as ai_messages_repo
 from src.repositories import projects as projects_repo
 from src.repositories import support_requests as support_requests_repo
 from src.repositories import users as users_repo
-from src.services import activity, devenv, features, platform_status
+from src.services import activity, bank_accounts, devenv, features, platform_status
 from src.services import agent as agent_service
 from src.services import projects as projects_service
 from src.services import users as user_service
@@ -408,6 +415,63 @@ async def set_feature(
         return await _get_features()
     except features.UnknownFeature as error:
         raise HTTPException(status_code=404, detail="UNKNOWN_FEATURE") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.get("/admin/bank-accounts")
+async def list_bank_accounts(request: Request) -> list[dict]:
+    try:
+        return await bank_accounts.list_accounts()
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.put("/admin/bank-accounts/active")
+async def set_active_bank_account(
+    body: SetBankAccountRequest, request: Request, admin: User = Depends(require_admin)
+) -> list[dict]:
+    try:
+        await bank_accounts.set_active(body.key, admin["id"])
+        return await bank_accounts.list_accounts()
+    except bank_accounts.UnknownBankAccount as error:
+        raise HTTPException(status_code=404, detail="UNKNOWN_BANK_ACCOUNT") from error
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+_TRANSFER_FIELDS = ["id", "provider", "provider_ref", "amount", "content", "transferred_at"]
+
+
+@router.get("/admin/bank-transactions/unmatched")
+async def list_unmatched_transfers(request: Request) -> list[dict]:
+    try:
+        return [pydash.pick(row, *_TRANSFER_FIELDS) for row in await payments.find_unmatched_transfers()]
+    except Exception as error:
+        log_http_error(error, request)
+        raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error
+
+
+@router.post("/admin/bank-transactions/{transaction_id}/assign")
+async def assign_transfer(
+    transaction_id: int,
+    body: AssignBankTransactionRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    admin: User = Depends(require_admin),
+) -> dict:
+    try:
+        purchase = await payments.assign_transfer(transaction_id, body.code, admin["id"])
+        if purchase:
+            background_tasks.add_task(fulfilment.fulfil, purchase["target_id"])
+        return {"is_paid": bool(purchase)}
+    except payments.UnknownPaymentRequest as error:
+        raise HTTPException(status_code=404, detail="PAYMENT_REQUEST_NOT_FOUND") from error
+    except payments.TransferNotUnmatched as error:
+        raise HTTPException(status_code=409, detail="TRANSFER_NOT_UNMATCHED") from error
     except Exception as error:
         log_http_error(error, request)
         raise HTTPException(status_code=500, detail="INTERNAL_SERVER_ERROR") from error

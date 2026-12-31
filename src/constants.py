@@ -169,6 +169,9 @@ class ConfigName(StrEnum):
     # "Can't pay by card?" panel), as {whatsapp, zalo, email}. A missing/null one isn't shown; no row at all means
     # the FE falls back to its support email.
     PAYMENT_CONTACTS = "PAYMENT_CONTACTS"
+    # Which of our bank accounts new payment QRs are for: a key of payments.BANK_ACCOUNTS, switched by an admin.
+    # Default payments.DEFAULT_BANK_ACCOUNT_KEY.
+    ACTIVE_BANK_ACCOUNT = "ACTIVE_BANK_ACCOUNT"
     # PUBLIC feature flags, true / false, switched on the admin Features page. Defaults: services/features.FEATURES.
     FEATURE_SHOW_PRICES = "FEATURE_SHOW_PRICES"
     # One per UI language, named FEATURE_LANGUAGE_<code>: the app and the landing page build the name from the code.
@@ -364,6 +367,8 @@ LAUNCH_SWEEP_SECONDS = 5 * 60
 # How often purchases are caught up with the payment provider, for whatever its webhooks missed
 # (payments.catch_up_purchases).
 PURCHASE_CATCH_UP_SECONDS = 10 * 60
+# How often we look for plans to send a reminder about, or that are past their grace period (services/plan_reminders).
+PLAN_REMINDER_SWEEP_SECONDS = 60 * 60
 # A domain we just bought takes a while to show up in public DNS, and Let's Encrypt can't issue its certificate
 # before then -- so setting it up waits until public DNS points it at us, for up to this long after it's attached
 # (counted from site_domains, so it survives restarts). Past that, it's attempted anyway (and will most likely fail,

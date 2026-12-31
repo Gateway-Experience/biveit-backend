@@ -21,6 +21,7 @@ from src.constants import (
     AGENT_LISTENER_PORT,
     DEVENV_IDLE_SWEEP_SECONDS,
     LAUNCH_SWEEP_SECONDS,
+    PLAN_REMINDER_SWEEP_SECONDS,
     PURCHASE_CATCH_UP_SECONDS,
     SERVER_GRACEFUL_SHUTDOWN_SECONDS,
 )
@@ -40,7 +41,7 @@ from src.controllers.system import router as system_router
 from src.controllers.system_configurations import router as system_configurations_router
 from src.controllers.users import router as users_router
 from src.modules import payments
-from src.services import devenv, system_config
+from src.services import devenv, plan_reminders, system_config
 from src.services import projects as projects_service
 from src.services.launch import fulfilment
 from src.utils import analytics, http, postgres, redis
@@ -86,12 +87,14 @@ async def lifespan(app: FastAPI):
     idle_sweep = asyncio.create_task(_sweep_idle_projects())
     launch_sweep = asyncio.create_task(_sweep_launches())
     purchase_catch_up = asyncio.create_task(_catch_up_purchases())
+    reminder_sweep = asyncio.create_task(_sweep_plan_reminders())
 
     yield
 
     idle_sweep.cancel()
     launch_sweep.cancel()
     purchase_catch_up.cancel()
+    reminder_sweep.cancel()
     if agent_listener:
         agent_listener.should_exit = True
         await agent_listener.shutdown()
@@ -130,16 +133,35 @@ async def _sweep_launches() -> None:
 
 
 async def _catch_up_purchases() -> None:
-    """Every PURCHASE_CATCH_UP_SECONDS, bring in what the payment provider's webhooks missed
-    (payments.catch_up_purchases); the launch sweep then fulfils what changed. Like the other sweeps: one worker per
-    round, a failed round logged and tried again next time."""
+    """Every PURCHASE_CATCH_UP_SECONDS, bring in what the payment providers' webhooks missed
+    (payments.catch_up_purchases, and catch_up_transfers for bank transfers); the launch sweep then fulfils what
+    changed. Like the other sweeps: one worker per round, a failed round logged and tried again next time."""
     while True:
         await asyncio.sleep(PURCHASE_CATCH_UP_SECONDS)
         try:
             if await redis.set_if_absent("payments:catch-up", PURCHASE_CATCH_UP_SECONDS - 10):
+                # Transfers first and on their own: they matter most (a webhook only gets half an hour of retries), and
+                # one provider being down shouldn't hold up the other.
+                try:
+                    await payments.catch_up_transfers()
+                except Exception as error:
+                    log_error(error, "the bank transfer catch-up failed; the next round tries again")
                 await payments.catch_up_purchases()
         except Exception as error:
             log_error(error, "the purchase catch-up failed; the next round tries again")
+
+
+async def _sweep_plan_reminders() -> None:
+    """Every PLAN_REMINDER_SWEEP_SECONDS, remind people of the plans they pay by hand, and us of the overdue ones
+    (services/plan_reminders). Like the other sweeps: one worker per round, a failed round logged and tried again."""
+    while True:
+        await asyncio.sleep(PLAN_REMINDER_SWEEP_SECONDS)
+        try:
+            if await redis.set_if_absent("payments:plan-reminders", PLAN_REMINDER_SWEEP_SECONDS - 10):
+                await plan_reminders.send_due_reminders()
+                await plan_reminders.alert_overdue_plans()
+        except Exception as error:
+            log_error(error, "the plan reminder sweep failed; the next round tries again")
 
 
 async def _serve_agent_listener() -> uvicorn.Server | None:

@@ -5,7 +5,9 @@
 #   can_host      a plan is running, or in its grace period (is_in_grace: ended less than GRACE_DAYS ago)
 #   has_had_plan  a plan was ever paid for (running or not) -- what a domain purchase needs
 # A purchase "runs" while it's trialing / active / past_due (the provider still retrying a failed payment), or
-# cancelled but not yet at its ends_at -- the same for every provider and billing (constants.SubscriptionStatus).
+# cancelled but not yet at its ends_at -- the same for every provider and billing (constants.SubscriptionStatus). A
+# recurring one never runs past its ends_at, whatever its status: one paid by transfer has nobody to say it's over, it's
+# just paid until then. (A lifetime one's ends_at only says how long its edits last.)
 # Nothing counts before its created_at: an admin-set plan can start later (its created_at is its start). Soft-deleted
 # rows never get here (the repository leaves them out).
 
@@ -18,6 +20,7 @@ from src.modules.payments.constants import (
     GRACE_STATUSES,
     PLANS,
     RUNNING_STATUSES,
+    Billing,
     Product,
     SubscriptionStatus,
     TargetType,
@@ -72,7 +75,11 @@ def is_running(subscription: dict, now: datetime) -> bool:
     if not _has_started(subscription, now):
         return False
     if subscription["status"] in RUNNING_STATUSES:
-        return True
+        return not (
+            subscription.get("billing") == Billing.RECURRING
+            and subscription.get("ends_at")
+            and subscription["ends_at"] <= now
+        )
     return (
         subscription["status"] == SubscriptionStatus.CANCELLED
         and bool(subscription["ends_at"])
@@ -82,18 +89,22 @@ def is_running(subscription: dict, now: datetime) -> bool:
 
 def is_in_grace(subscription: dict, now: datetime) -> bool:
     """[Pure] Whether a subscription has stopped but is still within GRACE_DAYS of it -- false while it runs. Only one
-    that was in effect and stopped (ended, or cancelled and run out) gets a grace period: never paid (pending) or
+    that was in effect and stopped (ended, or run out) gets a grace period: never paid (pending) or
     money back (refunded) gets none. It stopped at its ends_at, or, with none (payments failed for good), when the
     provider last changed it. Which entitlements carry on through grace is the caller's call (see the top of this
     file)."""
     if (
         is_running(subscription, now)
-        or subscription["status"] not in GRACE_STATUSES
+        or subscription["status"] not in GRACE_STATUSES | RUNNING_STATUSES
         or not _has_started(subscription, now)
     ):
         return False
-    ended_at = subscription["ends_at"] or subscription["updated_at"]
-    return ended_at + timedelta(days=GRACE_DAYS) > now
+    return get_grace_end(subscription) > now
+
+
+def get_grace_end(subscription: dict) -> datetime:
+    """[Pure] When a subscription that has stopped (or will, at its ends_at) is through its grace period."""
+    return (subscription["ends_at"] or subscription["updated_at"]) + timedelta(days=GRACE_DAYS)
 
 
 def _has_started(subscription: dict, now: datetime) -> bool:

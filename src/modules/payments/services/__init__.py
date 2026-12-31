@@ -4,6 +4,10 @@
 #                         which provider a user pays through; changing a running plan
 #   purchases.py          saving a purchase's row, whichever provider it went through
 #   polar_purchases.py    our rows kept in step with Polar: its webhooks, refreshing a row, catching up what they miss
+#   payment_requests.py   asking for a bank transfer: its code and QR
+#   sepay_purchases.py    what the transfers that came in have bought: matching them, periods, odd ones
+#   webhooks.py           sends each provider's webhook to its own file
 #   subscriptions.py      a purchase we have: its terms and payments, ending it now, refunding it, an admin's plans
 #   access.py             what a user may do with a project, derived from what's been bought
-#   polar.py              the provider's API (Polar, live and sandbox)
+#   polar.py              Polar's API (live and sandbox)
+#   sepay.py              SePay's API (live and its Test mode)

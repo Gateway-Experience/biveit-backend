@@ -11,7 +11,9 @@
 #
 # The rules (docs/launchflow.txt):
 # - nothing can be bought while purchases are closed (are_purchases_open)
-# - only USD goes through here: VND isn't paid through Polar, and its own payment method isn't built yet
+# - USD is paid at Polar, VND by bank transfer (payments.request_plan_payment). Domains are only sold in USD for now
+# - a plan paid by transfer doesn't renew by itself: near its end, or in its grace period, choosing a plan pays for its
+#   next period (monthly or yearly, whichever they pick then)
 # - only an approved site (build_approved_at) can be launched
 # - the design is paid for first, once; a hosting plan only goes on top of it
 # - a plan doesn't need a domain: one without just waits for one (the status asks for it)
@@ -23,6 +25,8 @@
 # - at most one domain bought through us per project at a time
 # References: fulfilment.py (what happens once paid, reading these checkouts back).
 
+from datetime import UTC, datetime
+
 import pydash
 
 from src.constants import ConfigName
@@ -30,7 +34,7 @@ from src.dto.launch import LaunchCheckoutRequest
 from src.dto.projects import Project
 from src.dto.users import User
 from src.modules import deployments, payments
-from src.services import features
+from src.services import bank_accounts, features
 from src.services.launch import access as launch_access
 from src.services.launch import offers
 
@@ -52,20 +56,23 @@ async def are_purchases_open(currency: payments.Currency = payments.Currency.USD
     return payments.ARE_PRICES_CHARGED[currency] and await features.is_enabled(ConfigName.FEATURE_SHOW_PRICES)
 
 
-async def _check_purchases_open() -> None:
-    if not await are_purchases_open():
+async def _check_purchases_open(currency: payments.Currency = payments.Currency.USD) -> None:
+    if not await are_purchases_open(currency):
         raise LaunchRefused("PURCHASES_CLOSED")
 
 
 async def start_checkout(project: Project, user: User, request: LaunchCheckoutRequest) -> dict:
-    """Validate the choice and return its checkout: {product: plan | domain, url}. Raises LaunchRefused."""
+    """Validate the choice and return how to pay for it. In USD, a checkout page: {product: plan | domain, url}. In VND,
+    a bank transfer: {product: plan, transfer (payments' to_transfer: the QR, and what's in it)}. Raises
+    LaunchRefused."""
     if not project.get("build_approved_at"):
         raise LaunchRefused("NOT_APPROVED")
-    await _check_purchases_open()
-    # Polar would charge USD: someone shown VND must never end up there (see payments.Currency).
-    if request.currency != payments.Currency.USD:
-        raise LaunchRefused("VND_NOT_AVAILABLE")
+    currency = payments.Currency(request.currency)
+    await _check_purchases_open(currency)
     access = await launch_access.get_launch_access(project["id"])
+    # Polar would charge USD: someone shown VND must never end up there (see payments.Currency).
+    if currency == payments.Currency.VND:
+        return {"product": "plan", "transfer": await _request_transfer(project, user, request, access)}
     if request.plan:
         _check_plan_choice(request, access)
         plan_checkout = await payments.create_plan_checkout(
@@ -83,6 +90,32 @@ async def start_checkout(project: Project, user: User, request: LaunchCheckoutRe
         request.terms_version,
     )
     return {"product": "domain", "url": domain_checkout["url"]}
+
+
+async def _request_transfer(project: Project, user: User, request: LaunchCheckoutRequest, access: dict) -> dict:
+    """The bank transfer that pays for the chosen plan: its next period when one paid this way can be renewed, else a
+    new purchase. Raises LaunchRefused."""
+    if not request.plan:
+        raise LaunchRefused("VND_NOT_AVAILABLE")
+    plan, provider = payments.Plan(request.plan), payments.get_payment_provider(user, payments.Currency.VND)
+    renewable = (
+        await payments.find_renewable_plan(provider, project["id"], datetime.now(UTC))
+        if payments.PLANS[plan]["hosting"]
+        else None
+    )
+    running_id = pydash.get(access, "plan_subscription.id")
+    is_renewal = bool(renewable) and running_id in {None, pydash.get(renewable, "id")}
+    if not is_renewal:
+        _check_plan_choice(request, access)
+    return await payments.request_plan_payment(
+        provider,
+        user,
+        project,
+        plan,
+        await bank_accounts.get_active_key(),
+        request.terms_version,
+        renewable if is_renewal else None,
+    )
 
 
 def _check_plan_choice(request: LaunchCheckoutRequest, access: dict) -> None:
@@ -143,11 +176,18 @@ async def has_domain_discount(project: Project, access: dict) -> bool:
 async def upgrade_plan(project: Project) -> None:
     """Move the running monthly plan to yearly: the same subscription, the provider charging the difference
     (payments.change_plan); its webhook updates the row. Raises LaunchRefused (NOT_UPGRADABLE: no running monthly
-    plan, or it's been cancelled -- it only runs out its period -- or the provider turned the change down, e.g. the
+    plan, or it's been cancelled -- it only runs out its period -- or it's paid by transfer, where they pick yearly when
+    they renew -- or the provider turned the change down, e.g. the
     payment failed; PURCHASES_CLOSED)."""
     await _check_purchases_open()
     plan = (await launch_access.get_launch_access(project["id"]))["plan_subscription"]
-    if not plan or plan["plan"] != payments.Plan.MONTHLY or plan["status"] == payments.SubscriptionStatus.CANCELLED:
+    is_upgradable = (
+        plan
+        and plan["plan"] == payments.Plan.MONTHLY
+        and plan["status"] != payments.SubscriptionStatus.CANCELLED
+        and plan["provider"] not in payments.SEPAY_PROVIDERS
+    )
+    if not is_upgradable:
         raise LaunchRefused("NOT_UPGRADABLE")
     try:
         await payments.change_plan(plan, payments.Plan.YEARLY)
