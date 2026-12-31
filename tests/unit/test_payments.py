@@ -122,6 +122,14 @@ def test_a_one_time_purchase_gives_the_code_and_30_days_of_edits_but_no_hosting(
     assert not refunded["can_download"]
 
 
+def test_a_design_with_a_specialist_gives_edits_with_no_time_limit():
+    bought = {**_one_time(_NOW - timedelta(days=400)), "plan": "specialist"}
+    access = payments.to_access([bought], _NOW)
+    assert access["can_edit"] and access["edit_until"] is None and not access["can_host"]
+    set_by_admin = payments.to_access([{**bought, "ends_at": _NOW - timedelta(days=1)}], _NOW)
+    assert not set_by_admin["can_edit"]
+
+
 def test_a_cancelled_plan_runs_to_its_end_then_has_a_grace_period():
     running = _subscription(status="cancelled", ends_at=_NOW + timedelta(days=3))
     assert payments.to_access([running], _NOW)["can_edit"]

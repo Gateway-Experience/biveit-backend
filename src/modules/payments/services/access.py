@@ -1,7 +1,8 @@
 # Intentions: what a user may do with a project, derived from what's been bought for it -- never stored. The rules
 # (docs/plans/launch-flow.md):
 #   can_download  anything was ever paid for the project (the design, or a plan), even if it's over
-#   can_edit      a plan is running or in its grace period, or a one-time purchase is less than its edit_days old
+#   can_edit      a plan is running or in its grace period, or a one-time purchase is less than its edit_days old (None:
+#                 no limit, the design with a specialist)
 #   can_host      a plan is running, or in its grace period (is_in_grace: ended less than GRACE_DAYS ago)
 #   has_had_plan  a plan was ever paid for (running or not) -- what a domain purchase needs
 # A purchase "runs" while it's trialing / active / past_due (the provider still retrying a failed payment), or
@@ -34,8 +35,8 @@ async def get_project_access(project_id: int) -> dict:
 def to_access(subscriptions: list[dict], now: datetime) -> dict:
     """[Pure] From a project's subscriptions (any order): {can_download, can_edit, can_host, has_had_plan,
     plan_subscription (the running plan, None without one -- its `plan` says monthly / yearly), edit_until (a
-    one-time purchase's agent access, None with a plan), one_time_subscription (the latest paid one),
-    domain_subscription (the running one)}. Where several qualify, the latest bought wins."""
+    one-time purchase's agent access, None with a plan or when it has no limit), one_time_subscription (the latest
+    paid one), domain_subscription (the running one)}. Where several qualify, the latest bought wins."""
     started = [row for row in subscriptions if _has_started(row, now)]
     oldest_first = sorted(started, key=lambda row: (row["created_at"], row["id"]))
     plans = [row for row in oldest_first if row["product"] == Product.PLAN]
@@ -44,16 +45,18 @@ def to_access(subscriptions: list[dict], now: datetime) -> dict:
     paid_one_times = [row for row in oldest_first if row["product"] == Product.ONE_TIME and is_running(row, now)]
     one_time = pydash.last(paid_one_times)
     # An admin-set one-time purchase says how long it gives edits (ends_at); a bought one, edit_days from paying.
+    edit_days = PLANS[one_time["plan"]]["edit_days"] if one_time else None
     edit_until = (
-        (one_time.get("ends_at") or one_time["created_at"] + timedelta(days=PLANS[one_time["plan"]]["edit_days"]))
+        one_time.get("ends_at") or (one_time["created_at"] + timedelta(days=edit_days) if edit_days else None)
         if one_time
         else None
     )
+    has_one_time_edits = bool(one_time) and (edit_until is None or now < edit_until)
     domain_subs = [row for row in oldest_first if row["product"] == Product.DOMAIN]
     return {
         "can_download": bool(plans or paid_one_times),
         # Plan or One-time.
-        "can_edit": has_plan_or_grace or bool(edit_until and now < edit_until),
+        "can_edit": has_plan_or_grace or has_one_time_edits,
         "can_host": has_plan_or_grace,
         "has_had_plan": bool(plans),
         "plan_subscription": running_plan,

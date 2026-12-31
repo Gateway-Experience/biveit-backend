@@ -88,7 +88,8 @@ class Plan(StrEnum):
     ONE_TIME = "one_time"  # the old "just the code": not sold anymore, kept for the rows that have it
 
 
-# How long the agent stays available after paying for the design (a plan gives it for as long as it runs).
+# How long the agent stays available after paying for the design (a plan gives it for as long as it runs). With a
+# specialist there's no limit (edit_days None).
 _DESIGN_EDIT_DAYS = 30
 
 # What a user can buy for a site, before tax. The design is paid once, when they're happy with it, and gives them the
@@ -98,7 +99,7 @@ _DESIGN_EDIT_DAYS = 30
 # `hosting`: the site runs on our platform. `is_on_sale` False: can't be bought anymore.
 PLANS = {
     Plan.AI_DESIGN: {"product": Product.ONE_TIME, "prices": {Currency.USD: 149, Currency.VND: 2_990_000}, "regular_prices": {Currency.USD: 219, Currency.VND: 4_290_000}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "design-ai", "is_on_sale": True},
-    Plan.SPECIALIST: {"product": Product.ONE_TIME, "prices": {Currency.USD: 399, Currency.VND: 7_990_000}, "regular_prices": {Currency.USD: 599, Currency.VND: 11_490_000}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "design-specialist", "is_on_sale": True},
+    Plan.SPECIALIST: {"product": Product.ONE_TIME, "prices": {Currency.USD: 399, Currency.VND: 7_990_000}, "regular_prices": {Currency.USD: 599, Currency.VND: 11_490_000}, "interval": None, "hosting": False, "edit_days": None, "product_key": "design-specialist", "is_on_sale": True},
     Plan.MONTHLY: {"product": Product.PLAN, "prices": {Currency.USD: 39, Currency.VND: 990_000}, "regular_prices": {Currency.USD: 59, Currency.VND: 1_490_000}, "interval": "month", "hosting": True, "product_key": "plan-monthly", "is_on_sale": True},
     Plan.YEARLY: {"product": Product.PLAN, "prices": {Currency.USD: 349, Currency.VND: 8_990_000}, "regular_prices": {Currency.USD: 499, Currency.VND: 12_890_000}, "interval": "year", "hosting": True, "product_key": "plan-yearly", "is_on_sale": True},
     Plan.ONE_TIME: {"product": Product.ONE_TIME, "prices": {Currency.USD: 19}, "interval": None, "hosting": False, "edit_days": _DESIGN_EDIT_DAYS, "product_key": "one-time", "is_on_sale": False},
